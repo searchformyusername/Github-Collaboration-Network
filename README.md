@@ -2,44 +2,48 @@
 
 Explore a public GitHub network. See who follows whom, find mutual circles and discover projects people have starred together.
 
-![GitGram showing Kush Choudhary’s network, top connections and shared repositories](docs/network.png)
+![Kush Choudhary’s GitGram dashboard with 242 connections, top accounts and shared projects](docs/network.png)
 
 ## Run locally
 
-Use Node.js 24 with npm.
+With Node.js 24 and npm installed, run
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173). The app opens with a saved sample of [@searchformyusername’s public network](https://github.com/searchformyusername). No token is needed to explore it. Enter a personal GitHub username to run a live search.
+Open [localhost:5173](http://localhost:5173). Explore [@searchformyusername’s public network](https://github.com/searchformyusername) without a token, or enter a personal GitHub username for a live search.
 
-- Select a portrait to inspect connections. Drag to move it or switch to **List**.
-- Filter by relationship using the colored keys beneath the map.
-- Select a circle, a similarity score or the shared followers under an introduction to see the evidence.
-- **Share** copies the search URL. Live results can change over time.
+## Explore the map
+
+Expand the map and hover over a portrait to highlight its connections. Select the portrait to see who follows whom.
+
+![Expanded map highlighting jugaldb’s connections in the network](docs/focus.png)
+
+- Zoom in for portraits on small screens. Switch to **List** for keyboard navigation.
+- Use the colored keys to filter mutuals, following or followers.
+- Select a circle, a similarity score or an introduction to see the evidence.
+- **Share** copies the search URL. Live results can change.
 
 [Mobile view](docs/mobile.png) · [Dark mode and circles](docs/circles.png) · [How the analysis works](docs/method.md)
 
 ## Live searches
 
-GitGram samples up to 10 neighbors without a token and 30 with one. For the larger sample, add a public read-only GitHub personal access token as `GITHUB_TOKEN` in `.env.local` and restart the server. Keep it server-side. Never use a `VITE_` prefix for secrets.
+GitGram maps up to **500 unique connections** with or without a token. Large searches can take a few minutes. GitGram flags missing data and keeps the connections it found.
 
-GitHub [limits API requests](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). A new search can make up to 24 anonymous requests or 65 calls with a token configured. Results are cached. The interface flags missing lists and shows the snapshot date. Follows and stars alone cannot prove collaboration.
+For more complete insights, add a public read-only GitHub token as `GITHUB_TOKEN` in `.env.local` and restart the server. Keep it server-side. GitHub [limits anonymous requests](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), so follows and stars can be incomplete.
 
 ## Deploy on Vercel
 
-Import the repository with the **Vite** preset and Node.js 24. Leave the root directory at the project root. The build produces `dist/` and Vercel serves [the Node function](api/network.ts) at `/api/network`. Add the optional token in the project's environment settings and redeploy. Static hosting alone only supports the saved example.
+Import the repository with the **Vite** preset and Node.js 24. Use the repository root and enable Fluid compute. Add the optional token in the project's environment settings and redeploy. Live searches require [the Node function](api/network.ts).
 
-For a local Docker preview, run
+For a local Docker preview at [localhost:4173](http://localhost:4173), run
 
 ```sh
 docker build -t gitgram .
 docker run --rm -p 127.0.0.1:4173:4173 gitgram
 ```
-
-Open [localhost:4173](http://localhost:4173).
 
 ## Verify
 
@@ -48,9 +52,7 @@ npm test
 npm run build
 npx playwright install chromium
 npm run test:browser
-npm run bench
+npm run bench -- 500
 ```
 
-The five analyses ran **4.1× faster** on the local 30-neighbor fixture. [Benchmark setup and limitations](docs/method.md#performance)
-
-Run `npm run screenshots` to capture the built UI. Run `npm run example` to refresh the saved network for `searchformyusername` or `npm run example -- USERNAME` for a different account. Export the optional token in your shell first for a larger sample. Review the public data before committing it.
+[Benchmarks and limitations](docs/method.md#performance) · [Refresh the saved example and screenshots](docs/method.md#refresh-the-example)

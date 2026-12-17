@@ -15,7 +15,7 @@ try {
     await page.evaluate(() => document.fonts.ready)
     if ((await page.locator('.vertex image').count()) === 0)
       throw new Error('Avatar service unavailable')
-    await page.screenshot({ path: 'docs/network.png', fullPage: true })
+    await page.screenshot({ path: 'test-results/network.png', fullPage: true })
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(250)
     await page.screenshot({ path: 'docs/mobile.png' })
