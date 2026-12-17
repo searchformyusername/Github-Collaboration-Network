@@ -1,4 +1,5 @@
-import { analyze, parseLogin, selectPeople } from './graph.ts'
+import { batchStars } from './graphql.ts'
+import { analyze, parseLogin, selectPeople, MAX_CONNECTIONS } from './graph.ts'
 import type { Person, Profile, Repository, Sample } from './graph.ts'
 
 export class Problem extends Error {
@@ -30,12 +31,15 @@ function person(value: Row): Person {
     throw incomplete()
   return { login, id: count(value.id) }
 }
-function accounts(value: unknown): Person[] {
+function accounts(value: unknown, organizations?: Set<string>): Person[] {
   if (!Array.isArray(value)) throw incomplete()
   const valid: Person[] = []
   for (const entry of value) {
     try {
-      valid.push(person(record(entry)))
+      const row = record(entry)
+      const p = person(row)
+      if (row.type === 'Organization') organizations?.add(p.login.toLowerCase())
+      valid.push(p)
     } catch {
       /* Ignore unsupported or deleted accounts. */
     }
@@ -73,15 +77,19 @@ export async function collect(
   login: string,
   token?: string,
   request: typeof fetch = fetch,
-  timeout = 20000,
+  timeout = 240000,
 ) {
   if (!parseLogin(login) || login !== parseLogin(login))
     throw new Problem(400, 'Enter a valid GitHub username.')
   const signal = AbortSignal.timeout(timeout)
   let stopped = false
+  let enriching = false
+  let remainingQuota: number | undefined
+  const reserve = 10
   let owner = ''
   async function read(path: string) {
-    if (stopped) throw rateLimit()
+    if (signal.aborted) throw new Problem(504, 'GitHub took too long. Please try again.')
+    if (stopped || (enriching && (remainingQuota ?? Infinity) <= reserve)) throw rateLimit()
     // A profile can be hidden to the public but visible through its own token.
     // Never authenticate a request for the token owner's profile or lists.
     const sendToken = token && (!owner || path.split('/')[1]?.toLowerCase() !== owner)
@@ -97,14 +105,21 @@ export async function collect(
         },
       })
       if (response.status === 429 || response.status === 403) {
-        stopped = true
+        if (sendToken || !token) stopped = true
         throw rateLimit()
       }
       if (response.status === 401) throw new Problem(503, 'GitGram’s GitHub credentials need attention.')
       if (response.status === 404)
         throw new Problem(404, 'No public GitHub user found with that username.')
       if (!response.ok) throw incomplete()
-      return (await response.json()) as unknown
+      const remaining = response.headers.get('x-ratelimit-remaining')
+      if (remaining !== null && Number.isFinite(Number(remaining)) && (sendToken || !token))
+        remainingQuota = Math.min(remainingQuota ?? Infinity, Number(remaining))
+      const link = response.headers.get('link')
+      return {
+        value: (await response.json()) as unknown,
+        more: link === null ? undefined : link.includes('rel="next"'),
+      }
     } catch (e) {
       if (e instanceof Problem) throw e
       if (signal.aborted) throw new Problem(504, 'GitHub took too long. Please try again.')
@@ -112,7 +127,7 @@ export async function collect(
     }
   }
   if (token) {
-    const viewer = record(await read('user'))
+    const viewer = record((await read('user')).value)
     owner = person(viewer).login.toLowerCase()
   }
   const outgoing = new Map<string, string[]>(),
@@ -120,7 +135,7 @@ export async function collect(
   const fullName = (p: Row) =>
     typeof p.name === 'string' && p.name.trim() ? p.name.trim() : person(p).login
   const rest = (user: string, part: string) => read('users/' + encodeURIComponent(user) + '/' + part)
-  const user = record(await read('users/' + encodeURIComponent(login)))
+  const user = record((await read('users/' + encodeURIComponent(login))).value)
   if (user.type !== 'User')
     throw new Problem(
       422,
@@ -133,27 +148,114 @@ export async function collect(
     following: count(user.following),
     repos: count(user.public_repos),
   }
-  const [a, b, s] = await Promise.all([
-    rest(login, 'followers?per_page=100'),
-    rest(login, 'following?per_page=100'),
-    rest(login, 'starred?per_page=50').catch(() => null),
-  ])
-  const followers = accounts(a)
-  const following = accounts(b)
-  if (s) stars.set(profile.login, repos(s))
-  const people = selectPeople(profile.login, followers, following, token ? 30 : 10)
-  const tasks = people.flatMap((p) => [
-    async () =>
-      outgoing.set(
-        p.login,
-        accounts(await rest(p.login, 'following?per_page=100')).map((p) => p.login),
-      ),
-    async () => stars.set(p.login, repos(await rest(p.login, 'starred?per_page=50'))),
-  ])
-  await parallel(tasks, 6, async (task) => {
-    if (signal.aborted || stopped) return
-    await task().catch(() => undefined)
-  })
+  // Finish both direct lists before spending requests on optional details.
+  // Use the Link header only as a continuation flag. Never follow upstream URLs.
+  const organizations = new Set<string>()
+  let directIncomplete = false
+  let limited = false
+  async function direct(kind: 'followers' | 'following') {
+    const found = new Map<string, Person>()
+    for (let page = 1; ; page++) {
+      try {
+        const { value, more } = await rest(login, kind + '?per_page=100&page=' + page)
+        const items = accounts(value, organizations)
+        const before = found.size
+        for (const p of items) {
+          const key = p.login.toLowerCase()
+          if (key !== login) found.set(key, p)
+        }
+        const next = more ?? (Array.isArray(value) && value.length === 100 && found.size < profile[kind])
+        if (found.size >= MAX_CONNECTIONS) {
+          if (next || found.size > MAX_CONNECTIONS || profile[kind] > MAX_CONNECTIONS) limited = true
+          break
+        }
+        if (!next || found.size === before) {
+          if (found.size < profile[kind] || next) directIncomplete = true
+          break
+        }
+      } catch (error) {
+        if (page === 1) throw error
+        directIncomplete = true
+        break
+      }
+    }
+    return [...found.values()]
+  }
+  const [followers, following] = await Promise.all([direct('followers'), direct('following')])
+  const candidates = selectPeople(profile.login, followers, following, MAX_CONNECTIONS + 1)
+  if (candidates.length > MAX_CONNECTIONS) limited = true
+  const people = candidates.slice(0, MAX_CONNECTIONS)
+  enriching = true
+  const truncated = new Set<string>()
+  const interrupted = new Set<string>()
+  const nextPages = new Map<string, number>()
+  async function followPage(name: string, page: number) {
+    const { value, more } = await rest(name, 'following?per_page=100&page=' + page)
+    const entries = accounts(value).map((p) => p.login)
+    outgoing.set(name, [...(outgoing.get(name) ?? []), ...entries])
+    if (more && page * 100 < MAX_CONNECTIONS) nextPages.set(name, page + 1)
+    else if (more) truncated.add(name)
+  }
+  async function projects(name: string) {
+    stars.set(name, repos((await rest(name, 'starred?per_page=50')).value))
+  }
+  type Job = () => Promise<void>
+  const small = people.length <= 30
+  // REST was faster with ample quota. At most five follow pages and one star
+  // page per neighbor may be needed. Save REST calls if that budget is tight.
+  const useBatches =
+    small && (remainingQuota === undefined || remainingQuota <= reserve + 1 + 6 * people.length)
+  const run = async (tasks: Job[]) =>
+    parallel(tasks, token && small ? 8 : 6, async (task) => {
+      if (!stopped && (remainingQuota ?? Infinity) > reserve && !signal.aborted)
+        await task().catch(() => undefined)
+    })
+  // Finish cheap first pages across the network before expanding very active accounts.
+  const jobs: Job[] = []
+  // GraphQL User.following omits organizations present in the REST lists.
+  // Only batch stars, keeping all relationship data on the same API.
+  const grouped: Person[] = []
+  for (const p of [profile, ...people]) {
+    if (
+      token &&
+      useBatches &&
+      p.login.toLowerCase() !== owner &&
+      !organizations.has(p.login.toLowerCase())
+    )
+      grouped.push(p)
+    else jobs.push(() => projects(p.login))
+  }
+  const batches: Job[] = []
+  for (let i = 0; i < grouped.length; i += 2) {
+    const group = grouped.slice(i, i + 2)
+    batches.push(() =>
+      batchStars(group, token!, request, signal, (login, items) => stars.set(login, repos(items))),
+    )
+  }
+  // Start the slower GraphQL batches early, leaving workers for REST follow lists.
+  const merged: Job[] = batches.splice(0, 4)
+  jobs.push(...batches)
+  for (let i = 0; i < Math.max(jobs.length, people.length); i++) {
+    if (i < jobs.length) merged.push(jobs[i])
+    if (i < people.length) merged.push(() => followPage(people[i].login, 1))
+  }
+  await run(merged)
+  const retries: Job[] = []
+  for (const { login: name } of grouped) {
+    if (!stars.has(name)) retries.push(() => projects(name))
+  }
+  await run(retries)
+  while (nextPages.size) {
+    const jobs = [...nextPages].map(([name, page]) => {
+      interrupted.add(name)
+      return async () => {
+        await followPage(name, page)
+        interrupted.delete(name)
+      }
+    })
+    nextPages.clear()
+    await run(jobs)
+  }
   // Stable ordering regardless of the order in which requests finished.
   const ordered = <T>(m: Map<string, T>) =>
     new Map([profile, ...people].filter((p) => m.has(p.login)).map((p) => [p.login, m.get(p.login)!]))
@@ -164,6 +266,11 @@ export async function collect(
     people,
     outgoing: ordered(outgoing),
     stars: ordered(stars),
+    incompleteFollows: new Set([...truncated, ...interrupted]),
   }
-  return analyze(input)
+  const report = analyze(input)
+  report.coverage.limited = limited
+  report.coverage.directIncomplete = directIncomplete
+  report.coverage.partial ||= directIncomplete || interrupted.size > 0
+  return report
 }

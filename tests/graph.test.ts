@@ -124,3 +124,12 @@ test('clique ranking agrees with exhaustive subset enumeration over 100 seeded g
     assert.deepEqual(circles(graph), expected.slice(0, 5))
   }
 })
+
+test('a truncated following list cannot support an introduction', () => {
+  const sample = fixture()
+  assert.deepEqual(analyze(sample).introductions, [{ a: 'a', b: 'C', shared: ['root'] }])
+  sample.incompleteFollows = new Set(['C'])
+  const result = analyze(sample)
+  assert.equal(result.introductions.length, 0)
+  assert.equal(result.coverage.incompleteFollows, 1)
+})

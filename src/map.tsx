@@ -25,36 +25,58 @@ function layout(profile: Person, people: Contact[], w: number, h: number) {
   }
   const nodes: Node[] = [center]
   const total = people.length
+  const dense = total > 48
+  const spacing = Math.sqrt((w * h) / Math.max(1, total))
+  const radius = Math.max(3, Math.min(14, spacing * 0.245))
+  const portraits = small ? 9 : 14
   // Use an elliptical sunflower seed, then make room for photos and labels.
   // Every iteration is independent of wall time, so screenshots and zoom are stable.
   for (let i = 0; i < total; i++) {
     const p = people[i]
     const a = i * 2.39996 - 2.68
-    const reach = (0.2 + 0.78 * Math.sqrt((i + 1) / total)) * (0.96 + 0.055 * Math.sin(i * 68))
+    const reach = dense
+      ? Math.sqrt(0.103 + (0.855 * (i + 1)) / total)
+      : (0.2 + 0.78 * Math.sqrt((i + 1) / total)) * (0.96 + 0.055 * Math.sin(i * 68))
     const r = (i < 4 ? 22 : i < 10 ? 18 : i < 18 ? 16 : 13) + 1.7 * Math.sin(i * 8)
     nodes.push({
       ...p,
-      radius: r * factor,
-      showLabel: i < (small ? 0 : w < 710 ? 3 : 6),
+      radius: dense
+        ? i < portraits
+          ? Math.max(radius, (i < 4 ? 19 : i < 10 ? 14 : 12) * factor)
+          : radius
+        : r * factor,
+      showLabel: i < (small ? 0 : dense ? (w >= 760 && total <= 320 ? 2 : 0) : w < 710 ? 3 : 6),
       x: w / 2 + Math.cos(a) * (w * 0.5 - 21) * reach,
       y: center.y + Math.sin(a) * (h * 0.5 - 13) * reach,
     })
   }
   // Push overlapping nodes and labels apart while keeping the root fixed.
-  for (let step = 0; step < 28; step++) {
+  for (let step = 0; step < (dense ? 22 : 28); step++) {
     for (let i = 1; i < nodes.length; i++) {
       const p = nodes[i]
       for (const q of nodes) {
         if (q === p) continue
         const dx = p.x - q.x,
           dy = p.y - q.y
-        const d = Math.hypot(dx, dy) || 1
-        const ideal = p.radius + q.radius + (q === center ? (small ? 34 : 51) : 26) * factor
-        if (d < ideal) {
+        if (dense && Math.abs(dx) > 140) continue
+        const ideal =
+          p.radius +
+          q.radius +
+          (q === center ? (small ? 34 : 51) : dense ? Math.min(11, spacing * 0.23) : 26) * factor
+        if (dx * dx + dy * dy < ideal * ideal) {
+          const d = Math.sqrt(dx * dx + dy * dy) || 1
           p.x += (dx / d) * (ideal - d) * 0.28
           p.y += (dy / d) * (ideal - d) * 0.28
         }
-        if (
+        if (dense && q.showLabel) {
+          const offset = dy - q.radius - 17
+          const gapX = Math.min(130, q.login.length * 3.6 + 12) + p.radius + 3 - Math.abs(dx)
+          const gapY = 14 + p.radius - Math.abs(offset)
+          if (gapX > 0 && gapY > 0) {
+            if (gapX < gapY) p.x += Math.sign(dx || 1) * gapX
+            else p.y += Math.sign(offset || 1) * gapY
+          }
+        } else if (
           q.showLabel &&
           Math.abs(dx) <
             (q === center ? Math.min(130, q.login.length * 3.6 + 12) : 58 * factor) + p.radius &&
@@ -64,7 +86,7 @@ function layout(profile: Person, people: Contact[], w: number, h: number) {
           p.y += 0.24 * (q.radius + p.radius + 34 - dy)
         }
       }
-      const edge = p.radius + 13
+      const edge = p.radius + (dense ? 7 : 13)
       const safeWidth = p.showLabel ? Math.max(edge, p.login.length * 3.6 + 12) : edge
       p.x = Math.max(safeWidth, Math.min(w - safeWidth, p.x))
       p.y = Math.max(edge, Math.min(h - edge - (p.showLabel ? 24 : 0), p.y))
@@ -74,7 +96,7 @@ function layout(profile: Person, people: Contact[], w: number, h: number) {
 }
 function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & GraphProps) {
   const ref = useRef<HTMLDivElement>(null)
-  const [size, resize] = useState({ width: 800, height: 420 })
+  const [size, resize] = useState({ width: 800, height: 420, compact: window.innerWidth < 700 })
   const [pan, move] = useState(origin),
     [zoom, setZoom] = useState(1)
   const [positions, place] = useState<Record<string, Point>>({})
@@ -85,7 +107,11 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
   )
   useEffect(() => {
     const observer = new ResizeObserver(([r]) => {
-      resize({ width: r.contentRect.width, height: r.contentRect.height })
+      resize({
+        width: r.contentRect.width,
+        height: r.contentRect.height,
+        compact: window.innerWidth < 700,
+      })
       place({})
       move(origin)
     })
@@ -94,13 +120,22 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
   }, [])
   const { width: w, height: h } = size
   const nodes = useMemo(() => layout(data.profile, people, w, h), [people, data, w, h])
+  const dense = people.length > 48
   const points = new Map(nodes.map((n) => [n.login, { ...n, ...positions[n.login] }]))
   const active = new Set(focus)
+  const focused = new Set(focus)
   const edgeList = new Map<string, [Node, Node]>()
   for (const [a, b] of data.links) {
     const p = points.get(a),
       q = points.get(b)
     if (!p || !q) continue
+    if (dense || data.links.length > 1500) {
+      // Show the overview and reveal neighbors on focus. All links remain in the analysis and details.
+      if (focus.length === 1 && a !== focus[0] && b !== focus[0]) continue
+      if (focus.length > 1 && (!focused.has(a) || !focused.has(b))) continue
+      if (!focus.length && p.kind !== 'root' && q.kind !== 'root' && (p.radius < 13 || q.radius < 13))
+        continue
+    }
     if (!edgeList.has(b + '|' + a)) edgeList.set(a + '|' + b, [p, q])
     if (focus.length === 1) {
       if (focus[0] === a) active.add(b)
@@ -143,7 +178,8 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
       setTip(login)
     }
   }
-  const change = (step: number) => setZoom((z) => Math.min(2.5, Math.max(0.6, z + step)))
+  const change = (step: number) =>
+    setZoom((z) => Math.min(dense ? 4 : 2.5, Math.max(0.6, z + step * (dense ? 2 : 1))))
   const reset = () => {
     move(origin)
     setZoom(1)
@@ -176,7 +212,7 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
             const c = (p.kind === 'root' ? q : p).kind
             const d =
               focus.length === 1
-                ? !focus.includes(p.login) && !focus.includes(q.login)
+                ? !focused.has(p.login) && !focused.has(q.login)
                 : !active.has(p.login) || !active.has(q.login)
             const dim = focus.length > 0 && d
             const bend = ((p.id % 3) - 1) * 0.09
@@ -185,9 +221,17 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
                 key={p.login + '|' + q.login}
                 stroke={`var(--${c})`}
                 fill="none"
-                strokeWidth={focus.length && !dim ? 2 : 1.35}
+                strokeWidth={focus.length && !dim ? 2 : dense ? 0.8 : 1.35}
                 opacity={
-                  dim ? 0.05 : focus.length ? 0.68 : p.kind === 'root' || q.kind === 'root' ? 0.46 : 0.22
+                  dim
+                    ? 0.05
+                    : focus.length
+                      ? 0.68
+                      : dense
+                        ? 0.22
+                        : p.kind === 'root' || q.kind === 'root'
+                          ? 0.46
+                          : 0.22
                 }
                 d={`M${p.x} ${p.y} Q ${(p.x + q.x) / 2 + (p.y - q.y) * bend} ${(p.y + q.y) / 2 + (q.x - p.x) * bend} ${q.x} ${q.y}`}
               />
@@ -198,9 +242,11 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
             .sort((p, q) => Number(p.login === tip) - Number(q.login === tip))
             .map((p) => {
               const root = p.kind === 'root',
-                hot = focus.includes(p.login),
-                r = p.radius,
-                tag = p.login === tip || hot || p.showLabel || zoom > 1.65
+                hot = focused.has(p.login),
+                dot = size.compact && w < 520 && dense && !root && !hot && p.radius * zoom < 7.5,
+                r = dense && hot && focus.length === 1 ? Math.max(p.radius, 20 / zoom) : p.radius,
+                tag =
+                  p.login === tip || (hot && focus.length <= 5) || p.showLabel || (!dense && zoom > 1.65)
               const color = 'var(--' + p.kind + ')'
               const textSize = w < 520 ? 10 : 11.5
               const length = Math.min(w - 12, p.login.length * (textSize * 0.6) + 16)
@@ -229,28 +275,40 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
                     }
                   }}
                 >
-                  {(hot || root) && <circle r={r + 12} fill={color} opacity=".13" />}
-                  <circle
-                    r={r + 2.6}
-                    fill="var(--panel)"
-                    stroke={color}
-                    strokeWidth={root || hot ? 3.5 : 2.2}
-                  />
-                  <circle r={r} fill={color} opacity=".12" />
-                  {unavailable.has(p.id) ? (
-                    <text fill={color} textAnchor="middle" y="4" fontWeight="700">
-                      {p.login[0].toUpperCase()}
-                    </text>
+                  {dot ? (
+                    <circle r={r} fill={color} stroke="var(--panel)" strokeWidth="1.2" />
                   ) : (
-                    <image
-                      href={avatar(p)}
-                      clipPath={`url(#circle-${Math.round(w)})`}
-                      x={-r}
-                      y={-r}
-                      height={r * 2}
-                      width={r * 2}
-                      onError={() => fail((prev) => new Set(prev).add(p.id))}
-                    />
+                    <>
+                      {(hot || root) && <circle r={r + 12} fill={color} opacity=".13" />}
+                      <circle
+                        r={r + (dense && !hot && !root ? 1.35 : 2.6)}
+                        fill="var(--panel)"
+                        stroke={color}
+                        strokeWidth={root || hot ? 3.5 : dense ? 1.5 : 2.2}
+                      />
+                      <circle r={r} fill={color} opacity=".12" />
+                      {unavailable.has(p.id) ? (
+                        <text
+                          fill={color}
+                          textAnchor="middle"
+                          y={Math.min(4, r * 0.35)}
+                          fontSize={Math.min(14, r * 1.1)}
+                          fontWeight="700"
+                        >
+                          {p.login[0].toUpperCase()}
+                        </text>
+                      ) : (
+                        <image
+                          href={avatar(p, dense && p.radius <= 14 ? 64 : 128)}
+                          clipPath={`url(#circle-${Math.round(w)})`}
+                          x={-r}
+                          y={-r}
+                          height={r * 2}
+                          width={r * 2}
+                          onError={() => fail((prev) => new Set(prev).add(p.id))}
+                        />
+                      )}
+                    </>
                   )}
                   {tag && (
                     <g pointerEvents="none" transform={`translate(${x} ${y})`}>
@@ -283,7 +341,7 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
         <button
           className="icon"
           aria-label="Zoom in"
-          disabled={zoom >= 2.5}
+          disabled={zoom >= (dense ? 4 : 2.5)}
           onClick={() => change(0.25)}
         >
           <Plus />
@@ -314,6 +372,11 @@ export function NetworkMap(props: GraphProps) {
   const [list, showList] = useState(false),
     [expanded, expand] = useState(false)
   const people = useMemo(() => data.people.filter((p) => !filter || p.kind === filter), [data, filter])
+  const linkCount = useMemo(() => {
+    if (!filter) return data.links.length
+    const visible = new Set([data.profile.login, ...people.map((p) => p.login)])
+    return data.links.filter(([a, b]) => visible.has(a) && visible.has(b)).length
+  }, [data, filter, people])
   const content = (
     <>
       {list ? (
@@ -349,18 +412,13 @@ export function NetworkMap(props: GraphProps) {
         ))}
         <span className="linkcount">
           <GitFork size={15} />
-          {
-            data.links.filter(([a, b]) =>
-              [a, b].every((s) => s === data.profile.login || people.some((p) => p.login === s)),
-            ).length
-          }{' '}
-          follows
+          {linkCount} follows
         </span>
       </div>
     </>
   )
   return (
-    <section className="panel map">
+    <section className={'panel map' + (data.people.length > 100 ? ' large' : '')}>
       <div className="row panelHead">
         <h2>
           <Network />

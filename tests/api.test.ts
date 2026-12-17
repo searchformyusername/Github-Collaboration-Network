@@ -93,11 +93,21 @@ for (const token of [undefined, 'test-token']) {
             { full_name: 'org/unknown' },
             { full_name: 'org/..', private: false },
           ])
-        return Response.json(url.pathname.startsWith('/users/main/') ? list : [])
+        if (!url.pathname.startsWith('/users/main/')) return Response.json([])
+        const page = Number(url.searchParams.get('page'))
+        return Response.json(
+          list.map((p) => ({ login: 'member' + page + '-' + p.login, id: p.id + page * 100 })),
+          {
+            headers: { link: '<https://example.invalid/wrong-host>; rel="next"' },
+          },
+        )
       })
-      const n = token ? 30 : 10
+      const n = 500
+      assert(result.coverage.limited)
+      assert.equal(result.coverage.followers, 500)
+      assert.equal(result.coverage.following, 500)
       assert.equal(result.people.length, n)
-      assert.equal(urls.size, (token ? 5 : 4) + 2 * n)
+      assert.equal(urls.size, (token ? 13 : 12) + 2 * n)
       assert(max <= 6 && max > 1)
       assert(!result.coverage.partial)
       assert.deepEqual(
@@ -131,7 +141,8 @@ test('stops scheduling on rate limits', async () => {
   let calls = 0
   const g = await collect('main', undefined, async (resource) => {
     calls++
-    if (String(resource).endsWith('/users/main')) return Response.json(user)
+    if (String(resource).endsWith('/users/main'))
+      return Response.json({ ...user, followers: 100, following: 100 })
     if (String(resource).includes('/main/'))
       return Response.json(String(resource).includes('starred') ? [] : list)
     return new Response(null, { status: 429 })
@@ -180,12 +191,17 @@ test('uses a public view for the token owner in root or neighbor position', asyn
       const path = new URL(String(url)).pathname
       const authenticated = new Headers(opts?.headers).has('authorization')
       if (path === '/user') return Response.json(user)
+      if (path === '/graphql') {
+        if (String(opts?.body).toLowerCase().includes('"main"')) seen.push(path)
+        return new Response(null, { status: 503 })
+      }
       if (path.toLowerCase().startsWith('/users/main')) {
         if (authenticated) seen.push(path)
         if (path === '/users/main') return Response.json({ ...user, followers: 0, following: 0 })
         return Response.json([])
       }
-      if (path === '/users/other') return Response.json({ ...user, id: 4, login: 'Other' })
+      if (path === '/users/other')
+        return Response.json({ ...user, id: 4, login: 'Other', followers: 1, following: 1 })
       if (path.endsWith('/starred')) return Response.json([])
       return Response.json([user])
     })
@@ -206,4 +222,170 @@ test('unsupported usernames in a mixed list do not erase legitimate accounts', a
     g.people.map((p) => p.login),
     ['user-'],
   )
+})
+
+test('paginates both lists and applies 500 only after removing overlap', async () => {
+  for (const count of [242, 500, 501]) {
+    const followers = Array.from({ length: count - 10 }, (_, i) => ({ id: i + 2, login: 'person' + i }))
+    const following = Array.from({ length: 20 }, (_, i) => ({
+      id: i + 2 + count - 20,
+      login: 'PERSON' + (i + count - 20),
+    }))
+    const result = await collect('main', undefined, async (url) => {
+      const u = new URL(String(url))
+      if (u.pathname === '/users/main')
+        return Response.json({ ...user, followers: followers.length, following: following.length })
+      const start = (Number(u.searchParams.get('page')) - 1) * 100
+      if (u.pathname === '/users/main/followers')
+        return Response.json(followers.slice(start, start + 100))
+      if (u.pathname === '/users/main/following') return Response.json(following)
+      return Response.json([])
+    })
+    assert.equal(result.people.length, Math.min(count, 500))
+    assert.equal(result.coverage.limited, count > 500)
+    assert.equal(result.people.filter((p) => p.kind === 'mutual').length, 10)
+    assert.equal(result.coverage.partial, false)
+    assert.equal(result.coverage.stars, result.people.length + 1)
+  }
+})
+
+test('30 is the authenticated GraphQL threshold, with per-account REST fallback', async () => {
+  for (const n of [30, 31]) {
+    let batches = 0
+    const restStars: string[] = []
+    const result = await collect('main', 'token', async (url, opts) => {
+      const { pathname } = new URL(String(url))
+      if (pathname === '/user') return Response.json({ login: 'viewer', id: 900 })
+      if (pathname === '/users/main') return Response.json({ ...user, followers: n, following: 0 })
+      if (pathname === '/users/main/followers') return Response.json(list.slice(0, n))
+      if (pathname === '/graphql') {
+        batches++
+        const query = JSON.parse(String(opts?.body)).query
+        const data: Record<string, unknown> = {}
+        for (const [, alias, login] of query.matchAll(/(u\d+): user\(login:"([^"]+)"\)/g)) {
+          if (login === 'member1') continue
+          data[alias] = {
+            login,
+            starredRepositories: {
+              nodes: [
+                {
+                  nameWithOwner: 'org/repo',
+                  visibility: 'PUBLIC',
+                  isPrivate: false,
+                  primaryLanguage: { name: 'Rust' },
+                },
+                { nameWithOwner: 'org/secret', visibility: 'PRIVATE', isPrivate: true },
+                { nameWithOwner: 'org/internal', visibility: 'INTERNAL', isPrivate: false },
+              ],
+            },
+          }
+        }
+        return Response.json({ data })
+      }
+      if (pathname.endsWith('/starred')) {
+        restStars.push(pathname.split('/')[2])
+        return Response.json([{ full_name: 'org/repo', private: false, language: 'Rust' }])
+      }
+      return Response.json([])
+    })
+    assert.equal(result.people.length, n)
+    assert.equal(batches, n === 30 ? 16 : 0)
+    if (n === 30) assert.deepEqual(restStars, ['member1'])
+    else assert.equal(restStars.length, 32)
+    assert.equal(result.projects.length, 1)
+    assert.equal(result.projects[0].fans.length, n + 1)
+    assert(!result.coverage.partial)
+  }
+})
+
+test('an unavailable GraphQL batch falls back to REST, including follows to organizations', async () => {
+  const org = { id: 4, login: 'organization', type: 'Organization' }
+  let query = ''
+  const result = await collect('main', 'token', async (url, opts) => {
+    const { pathname } = new URL(String(url))
+    if (pathname === '/user') return Response.json({ login: 'viewer', id: 100 })
+    if (pathname === '/users/main') return Response.json({ ...user, followers: 1, following: 1 })
+    if (pathname === '/users/main/following') return Response.json([org])
+    if (pathname === '/users/main/followers') return Response.json([list[0]])
+    if (pathname === '/users/member0/following') return Response.json([org])
+    if (pathname === '/graphql') {
+      query = String(opts?.body)
+      throw new Error('timeout')
+    }
+    return Response.json([])
+  })
+  assert(query.includes('member0') && !query.includes('organization'))
+  assert.equal(result.people[0].inbound, 2)
+  assert.equal(result.coverage.stars, 3)
+  assert(!result.coverage.partial)
+})
+
+test('keeps earlier pages on failure and flags incomplete direct and secondary lists', async () => {
+  const result = await collect('main', undefined, async (url) => {
+    const u = new URL(String(url))
+    if (u.pathname === '/users/main') return Response.json({ ...user, followers: 101, following: 2 })
+    if (u.searchParams.get('page') === '2') return new Response(null, { status: 502 })
+    if (u.pathname === '/users/main/followers' || u.pathname === '/users/member0/following')
+      return Response.json(list, { headers: { link: '<https://example.invalid/>; rel="next"' } })
+    if (u.pathname === '/users/main/following') return Response.json(list.slice(0, 2))
+    return Response.json([])
+  })
+  assert(result.coverage.partial && result.coverage.directIncomplete)
+  assert.equal(result.coverage.incompleteFollows, 1)
+  assert.equal(result.people.length, 100)
+  assert(result.links.some(([a, b]) => a === 'member0' && b === 'member99'))
+  assert(result.introductions.every((p) => p.a !== 'member0' && p.b !== 'member0'))
+})
+
+test('preserves all direct accounts when API budget is too low for enrichment', async () => {
+  let calls = 0
+  const result = await collect('main', undefined, async (url) => {
+    calls++
+    const u = new URL(String(url))
+    const json =
+      u.pathname === '/users/main'
+        ? { ...user, followers: 100, following: 0 }
+        : u.pathname.endsWith('/followers')
+          ? list
+          : []
+    return Response.json(json, { headers: { 'x-ratelimit-remaining': '3' } })
+  })
+  assert.equal(calls, 3)
+  assert.equal(result.people.length, 100)
+  assert(result.coverage.partial)
+  assert(!result.coverage.limited)
+  assert.equal(result.introductions.length, 0)
+})
+
+test('with ample REST quota a small graph takes the faster REST path', async () => {
+  const urls: string[] = []
+  const r = await collect('main', 'token', async (url) => {
+    const { pathname } = new URL(String(url))
+    urls.push(pathname)
+    const data =
+      pathname === '/user'
+        ? { login: 'server', id: 500 }
+        : pathname === '/users/main'
+          ? { ...user, followers: 1, following: 0 }
+          : pathname.endsWith('/followers')
+            ? [list[0]]
+            : []
+    return Response.json(data, { headers: { 'x-ratelimit-remaining': '1000' } })
+  })
+  assert.equal(urls.includes('/graphql'), false)
+  assert.equal(r.people.length, 1)
+  assert(!r.coverage.partial)
+})
+
+test('streams dense results without dropping links or changing the JSON contract', async () => {
+  const names = Array.from({ length: 300 }, (_, i) => 'member' + String(i).padStart(32, '0'))
+  const links: [string, string][] = names.flatMap((a) =>
+    names.filter((b) => a !== b).map((b) => [a, b] as [string, string]),
+  )
+  const handler = endpoint(async () => ({ ...report, links }))
+  const response = await handler(query('dense'))
+  assert.equal(response.headers.get('content-type'), 'application/json')
+  const data = await response.json()
+  assert.deepEqual(data.links, links)
+  assert.deepEqual(data.profile, report.profile)
 })

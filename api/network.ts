@@ -2,21 +2,46 @@ import { collect, Problem } from '../lib/github.ts'
 import { parseLogin } from '../lib/graph.ts'
 import type { Report } from '../lib/graph.ts'
 
+// A dense network of 501 accounts can exceed Vercel's buffered response limit.
+// Stream the same JSON shape in chunks, without dropping links.
+function largeReport({ links, ...details }: Report) {
+  const encoder = new TextEncoder()
+  let offset = 0
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(JSON.stringify(details).slice(0, -1) + ',"links":['))
+    },
+    pull(controller) {
+      const batch = links.slice(offset, offset + 4096)
+      const prefix = offset ? ',' : ''
+      offset += batch.length
+      const end = offset === links.length
+      controller.enqueue(encoder.encode(prefix + JSON.stringify(batch).slice(1, -1) + (end ? ']}' : '')))
+      if (end) controller.close()
+    },
+  })
+}
+
 export function endpoint(load: (name: string) => Promise<Report>) {
   const cache = new Map<string, { until: number; data: Report }>()
   const pending = new Map<string, Promise<Report>>()
   return async (request: Request) => {
-    const json = (body: unknown, status = 200, age = 0) =>
-      Response.json(body, {
+    const json = (body: Report | { error: string }, status = 200, age = 0) => {
+      const init = {
         status,
         headers: {
+          'Content-Type': 'application/json',
           'Cache-Control': age
             ? 'public, max-age=0, s-maxage=' + age + ', stale-while-revalidate=60'
             : 'no-store',
           'X-Content-Type-Options': 'nosniff',
           ...(status === 405 ? { Allow: 'GET' } : {}),
         },
-      })
+      }
+      return 'links' in body && body.links.length > 40000
+        ? new Response(largeReport(body), init)
+        : Response.json(body, init)
+    }
     if (request.method !== 'GET') return json({ error: 'Use GET.' }, 405)
     const name = parseLogin(new URL(request.url).searchParams.get('user') ?? '')
     if (!name) return json({ error: 'Enter a valid GitHub username.' }, 400)
@@ -31,7 +56,14 @@ export function endpoint(load: (name: string) => Promise<Report>) {
         .then(() => load(name))
         .then((data) => {
           const ttl = data.coverage.partial ? 30 : 600
-          if (cache.size >= 64) cache.delete(cache.keys().next().value!)
+          cache.delete(name)
+          let links = data.links.length
+          for (const { data } of cache.values()) links += data.links.length
+          for (const [key, item] of cache) {
+            if (cache.size < 64 && links <= 500000) break
+            links -= item.data.links.length
+            cache.delete(key)
+          }
           cache.set(name, { data, until: Date.now() + ttl * 1000 })
           return data
         })

@@ -3,7 +3,8 @@ import type { ReactNode } from 'react'
 import { Boxes, ArrowUpRight, X } from 'lucide-react'
 import type { Person } from '../lib/graph.ts'
 export const source = 'https://github.com/searchformyusername/Github-Collaboration-Network'
-export const avatar = (p: Person) => 'https://avatars.githubusercontent.com/u/' + p.id + '?s=128&v=4'
+export const avatar = (p: Person, size = 128) =>
+  'https://avatars.githubusercontent.com/u/' + p.id + '?s=' + size + '&v=4'
 export const label = { mutual: 'Mutual', follower: 'Follower', following: 'Following' }
 export const filters = ['mutual', 'following', 'follower'] as const
 export function Avatar({ person, size = 36 }: { person: Person; size?: number }) {
@@ -16,7 +17,13 @@ export function Avatar({ person, size = 36 }: { person: Person; size?: number })
     >
       {person.login[0].toUpperCase()}
       {!bad && (
-        <img src={avatar(person)} referrerPolicy="no-referrer" alt="" onError={() => setBad(true)} />
+        <img
+          loading="lazy"
+          src={avatar(person)}
+          referrerPolicy="no-referrer"
+          alt=""
+          onError={() => setBad(true)}
+        />
       )}
     </span>
   )

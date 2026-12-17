@@ -148,3 +148,47 @@ test('no horizontal overflow on narrow screens and tablet', async ({ page }) => 
   await page.locator('.peopleList button').first().click()
   await expect(page.getByRole('dialog')).toBeVisible()
 })
+
+test('500 connections have portraits on desktop, compact dots reveal portraits on zoom', async ({
+  page,
+}) => {
+  const people = Array.from({ length: 500 }, (_, i) => ({
+    login: 'person' + i,
+    id: i + 5000,
+    inbound: 0,
+    outbound: 1,
+    kind: 'follower',
+  }))
+  const fixture = {
+    ...saved,
+    people,
+    profile: { ...saved.profile, name: 'Large', followers: 501, following: 0 },
+    links: people.map((p) => [p.login, saved.profile.login]),
+    coverage: { ...saved.coverage, limited: true, incompleteFollows: 0, outgoing: 500, stars: 501 },
+    projects: [],
+    introductions: [],
+    matches: [],
+    circles: [],
+  }
+  await page.route('https://avatars.githubusercontent.com/**', (r) =>
+    r.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="gray"/></svg>',
+    }),
+  )
+  await page.route('**/api/network?user=large', (r) => r.fulfill({ json: fixture }))
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await page.goto('/?user=large')
+  await expect(page.getByRole('status')).toContainText('500 unique connections')
+  const photos = page.locator('.vertex image')
+  await expect(photos).toHaveCount(501)
+  await page.setViewportSize({ width: 390, height: 840 })
+  await expect.poll(() => photos.count()).toBeLessThan(501)
+  await expect(page.locator('.vertex')).toHaveCount(501)
+  for (let i = 0; i < 3; i++) await page.getByLabel('Zoom in').click()
+  await expect(photos).toHaveCount(501)
+  await page.getByLabel('List view').click()
+  await expect(page.locator('.peopleList button')).toHaveCount(500)
+  await page.locator('.peopleList button').last().click()
+  await expect(page.getByRole('dialog')).toContainText('person499')
+})

@@ -23,27 +23,33 @@ function makeSample(n: number): Sample {
   }
   return { profile, people, followers: people, following: people, outgoing, stars }
 }
-const input = makeSample(30)
+const size = Number(process.argv[2] ?? 30)
+assert([30, 242, 500].includes(size), 'Choose a fixture size of 30, 242 or 500')
+const input = makeSample(size)
+const runs = size === 30 ? 100 : 20
+const warmup = size === 30 ? 20 : 3
 let edges = 0
 const timings: number[] = []
-for (let i = 0; i < 120; i++) {
+for (let i = 0; i < runs + warmup; i++) {
   const start = performance.now()
   const report = analyze(input)
   const elapsed = performance.now() - start
   edges = report.links.length
-  assert.equal(report.people.length, 30)
+  assert.equal(report.people.length, size)
   assert.equal(report.projects.length, 10)
   assert.equal(report.matches.length, 10)
   assert.equal(report.introductions.length, 10)
-  if (i >= 20) timings.push(elapsed)
+  if (i >= warmup) timings.push(elapsed)
 }
 timings.sort((a, b) => a - b)
 console.log(
   process.version,
+  size,
+  'connections,',
   edges,
   'directed edges. Median',
-  ((timings[49] + timings[50]) / 2).toFixed(3),
+  ((timings[runs / 2 - 1] + timings[runs / 2]) / 2).toFixed(3),
   'ms, p95',
-  timings[94].toFixed(3),
+  timings[runs * 0.95 - 1].toFixed(3),
   'ms',
 )

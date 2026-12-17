@@ -1,3 +1,4 @@
+export const MAX_CONNECTIONS = 500
 export type Person = { login: string; id: number }
 export type Profile = Person & { name: string; followers: number; following: number; repos: number }
 export type Repository = { name: string; language: string | null }
@@ -9,6 +10,7 @@ export type Sample = {
   // Missing entries mean unavailable, distinct from a successful empty response.
   outgoing: Map<string, string[]>
   stars: Map<string, Repository[]>
+  incompleteFollows?: Set<string>
 }
 export type Kind = 'mutual' | 'following' | 'follower'
 export type Contact = Person & { kind: Kind; inbound: number; outbound: number }
@@ -22,7 +24,17 @@ export type Report = {
   introductions: Pair[]
   projects: (Repository & { fans: string[] })[]
   captured: string
-  coverage: { followers: number; following: number; outgoing: number; stars: number; partial: boolean }
+  coverage: {
+    followers: number
+    following: number
+    outgoing: number
+    stars: number
+    partial: boolean
+    limited: boolean
+    directIncomplete: boolean
+    incompleteFollows: number
+    circlesLimited: boolean
+  }
 }
 
 export function parseLogin(value: string) {
@@ -65,13 +77,21 @@ export function selectPeople(root: string, followers: Person[], following: Perso
   return selected
 }
 
-// Pivoted Bron–Kerbosch on at most 31 nodes. Keep the top five maximal
-// reciprocal groups instead of materializing and sorting all maximal cliques.
-export function circles(mutual: Map<string, Set<string>>) {
+// Maximal cliques can grow exponentially. Keep five results and flag a
+// partial search instead of blocking the server on a pathological graph.
+export function circles(mutual: Map<string, Set<string>>, onLimit = () => {}) {
+  let budget = 60_000_000
   const top: string[][] = []
   const intersection = (list: Set<string>, withSet: Set<string>) =>
     new Set([...list].filter((n) => withSet.has(n)))
   function expand(group: string[], possible: Set<string>, excluded: Set<string>) {
+    if (budget <= 0) return
+    // Account for pivot probes and the cost of exploring many tiny branches.
+    budget -= 512 + possible.size * (possible.size + excluded.size)
+    if (budget <= 0) {
+      onLimit()
+      return
+    }
     if (group.length + possible.size < (top[4]?.length ?? 3)) return
     if (!possible.size && !excluded.size) {
       top.push(group.slice().sort(order))
@@ -91,6 +111,7 @@ export function circles(mutual: Map<string, Set<string>>) {
       }
     }
     for (const v of possible) {
+      if (budget <= 0) return
       if (skip.has(v)) continue
       const adjacent = mutual.get(v)!
       expand([...group, v], intersection(possible, adjacent), intersection(excluded, adjacent))
@@ -102,32 +123,51 @@ export function circles(mutual: Map<string, Set<string>>) {
   return top
 }
 
-// Index by shared evidence. Only pairs with at least one common item are generated.
-function pairs(
+// Count shared evidence in a fixed-size matrix. Materialize the supporting
+// names only for the best ten pairs, even when every account shares a project.
+function bestPairs(
+  logins: string[],
   index: Map<string, Set<string>>,
-  allowed: (a: string, b: string) => boolean = () => true,
+  score: (a: string, b: string, count: number) => number,
 ) {
-  const counts = new Map<string, Pair>()
-  for (const [item, nodes] of index) {
-    const list = [...nodes].sort(order)
-    for (let i = 0; i < list.length; i++)
-      for (let j = i + 1; j < list.length; j++) {
-        const a = list[i],
-          b = list[j]
-        if (!allowed(a, b)) continue
-        const k = a + '|' + b
-        let pair = counts.get(k)
-        if (!pair) {
-          pair = { a, b, shared: [] }
-          counts.set(k, pair)
-        }
-        pair.shared.push(item)
+  const n = logins.length
+  const ids = new Map(logins.map((name, i) => [name, i]))
+  const counts = new Uint16Array(n * n)
+  for (const names of index.values()) {
+    if (names.size < 2) continue
+    const group = Array.from(names, (name) => ids.get(name)!)
+    for (let i = 0; i < group.length; i++)
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i],
+          b = group[j]
+        counts[a < b ? a * n + b : b * n + a]++
       }
   }
-  return [...counts.values()]
-}
-function byEvidence(x: Pair, y: Pair) {
-  return y.shared.length - x.shared.length || order(x.a, y.a) || order(x.b, y.b)
+  const top: { a: string; b: string; count: number; score: number }[] = []
+  // Logins are sorted, so insertion order resolves ties deterministically.
+  for (let i = 0; i < n; i++)
+    for (let j = i + 1; j < n; j++) {
+      const count = counts[i * n + j]
+      if (!count) continue
+      const a = logins[i],
+        b = logins[j],
+        value = score(a, b, count)
+      if (!value) continue
+      let k = top.length
+      while (
+        k > 0 &&
+        (top[k - 1].score < value || (top[k - 1].score === value && top[k - 1].count < count))
+      )
+        k--
+      if (k >= 10) continue
+      top.splice(k, 0, { a, b, count, score: value })
+      if (top.length > 10) top.pop()
+    }
+  return top.map(({ a, b, score }) => {
+    const shared: string[] = []
+    for (const [item, names] of index) if (names.has(a) && names.has(b)) shared.push(item)
+    return { a, b, score, shared }
+  })
 }
 
 export function analyze(input: Sample, captured = new Date().toISOString()): Report {
@@ -186,25 +226,28 @@ export function analyze(input: Sample, captured = new Date().toISOString()): Rep
     }
     totals.set(person.login, unique.size)
   }
-  const matches = pairs(fanIndex)
-    .map((pair) => {
-      const common = pair.shared.length
-      return { ...pair, score: common / (totals.get(pair.a)! + totals.get(pair.b)! - common) }
-    })
-    .sort((a, b) => b.score - a.score || byEvidence(a, b))
-    .slice(0, 10)
-  const introductions = pairs(
-    out,
-    (a, b) =>
-      a !== root &&
-      b !== root &&
-      outgoing.has(a) &&
-      outgoing.has(b) &&
-      !out.get(a)!.has(b) &&
-      !out.get(b)!.has(a),
+  const logins = [...out.keys()].sort(order)
+  const matches = bestPairs(
+    logins,
+    fanIndex,
+    (a, b, common) => common / (totals.get(a)! + totals.get(b)! - common),
   )
-    .sort(byEvidence)
-    .slice(0, 10)
+  const introductions = bestPairs(logins, out, (a, b, common) =>
+    a !== root &&
+    b !== root &&
+    outgoing.has(a) &&
+    outgoing.has(b) &&
+    !input.incompleteFollows?.has(a) &&
+    !input.incompleteFollows?.has(b) &&
+    !out.get(a)!.has(b) &&
+    !out.get(b)!.has(a)
+      ? common
+      : 0,
+  ).map(({ a, b, shared }) => ({ a, b, shared }))
+  let circlesLimited = false
+  const groups = circles(mutual, () => {
+    circlesLimited = true
+  })
   const popular = [...fanIndex]
     .filter(([, fans]) => fans.size >= 2)
     .map(([name, fans]) => ({ ...projects.get(key(name))!, fans: [...fans].sort(order) }))
@@ -214,7 +257,7 @@ export function analyze(input: Sample, captured = new Date().toISOString()): Rep
     profile,
     people: contacts,
     links,
-    circles: circles(mutual),
+    circles: groups,
     matches,
     introductions,
     projects: popular,
@@ -224,7 +267,11 @@ export function analyze(input: Sample, captured = new Date().toISOString()): Rep
       following: following.length,
       outgoing: outgoing.size,
       stars: stars.size,
-      partial: outgoing.size < people.length || stars.size < people.length + 1,
+      limited: false,
+      directIncomplete: false,
+      incompleteFollows: input.incompleteFollows?.size ?? 0,
+      circlesLimited,
+      partial: circlesLimited || outgoing.size < people.length || stars.size < people.length + 1,
     },
   }
 }

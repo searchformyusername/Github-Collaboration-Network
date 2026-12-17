@@ -23,18 +23,18 @@ function Guide() {
   return (
     <div className="guide">
       <p>
-        Enter a public GitHub username to explore a sample of that account’s network. Select any portrait
-        to see its connections. Drag to move the map or use the list for keyboard navigation.
+        Enter a public GitHub username to explore that account’s network. Select any portrait to see its
+        connections. Drag to move the map or use the list for keyboard navigation.
       </p>
       <h3>Where the data comes from</h3>
       <p>
-        GitGram reads up to 100 public followers and 100 accounts followed, starting on GitHub’s first
-        page. The sample alternates among mutuals, following and followers, taking an account from each
-        group in turn. At most 30 neighbors are sampled, or 10 without a server token.
+        GitGram reads public followers and following, removes duplicates and maps up to 500 connections.
+        On larger networks it takes turns picking mutuals, accounts followed and followers.
       </p>
       <p>
-        Each neighbor’s first 100 follows and each account’s 50 most recent public stars supply the rest
-        of the evidence. Results can be cached for 10 minutes. Missing links may be outside the sample.
+        Insights use up to 500 follows per connection and 50 recent public stars per account. Large
+        networks can take a few minutes. GitHub can hide data or limit requests, so a missing link does
+        not prove two people are unconnected. Results are cached for up to 10 minutes.
       </p>
       <h3>What the results mean</h3>
       <ul>
@@ -134,7 +134,7 @@ function App() {
     const url = name ? '/?user=' + name : '/'
     try {
       const res = await fetch(name ? '/api/network?user=' + name : '/example.json', {
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(26000)]),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(260000)]),
       })
       const result = await res.json()
       if (controller.signal.aborted) return
@@ -245,7 +245,10 @@ function App() {
         {loading && (
           <div className="loading" role="status">
             <LoaderCircle className="spin" />
-            <span>Mapping {loading === 'example network' ? loading : '@' + loading}…</span>
+            <span>
+              Mapping {loading === 'example network' ? loading : '@' + loading}…
+              {loading !== 'example network' && ' Large networks can take a few minutes.'}
+            </span>
             <button
               onClick={() => {
                 request.current?.abort()

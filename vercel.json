@@ -1,6 +1,6 @@
 {
   "framework": "vite",
-  "functions": { "api/network.ts": { "maxDuration": 30 } },
+  "functions": { "api/network.ts": { "maxDuration": 300 } },
   "headers": [
     {
       "source": "/(.*)",

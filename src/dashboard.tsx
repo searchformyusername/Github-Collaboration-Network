@@ -34,7 +34,7 @@ function PersonInfo({
           Explore this account <ArrowRight size={16} />
         </button>
       )}
-      <h3>Connections in this sample</h3>
+      <h3>Connections in this network</h3>
       <div className="members">
         {[...new Set([...from, ...to])].map((name) => (
           <button key={name} onClick={() => inspect(name)}>
@@ -120,11 +120,21 @@ export function Dashboard({
           GitHub returned no public connections. An account can have hidden activity or no follows.
         </div>
       )}
+      {c.limited && (
+        <div role="status" className="loading">
+          <Info size={18} />
+          Showing 500 unique connections from this larger network.
+        </div>
+      )}
       {c.partial && (
         <div role="status" className="notice">
           <AlertCircle size={18} />
-          Partial results. GitHub returned {c.outgoing} of {data.people.length} follow lists and{' '}
-          {c.stars} of {data.people.length + 1} star lists.
+          <span>
+            Partial results. {c.directIncomplete && 'Some direct connections were unavailable. '}
+            {c.circlesLimited && 'The circle search reached its work limit. '}
+            GitHub returned {c.outgoing} of {data.people.length} follow lists and {c.stars} of{' '}
+            {data.people.length + 1} star lists.
+          </span>
         </div>
       )}
       <div className="grid">
@@ -132,10 +142,19 @@ export function Dashboard({
         <Insights {...actions} guide={guide} />
       </div>
       <Explore {...actions} />
+      {c.incompleteFollows > 0 && (
+        <p className="coverage">
+          {c.incompleteFollows}{' '}
+          {c.incompleteFollows === 1
+            ? 'account has an incomplete follow list'
+            : 'accounts have incomplete follow lists'}
+          . GitGram checks up to 500 follows per connection and skips introductions for these accounts.
+        </p>
+      )}
       <footer>
         <button className="inline" onClick={guide}>
           <Info size={15} />
-          How this sample works
+          How this network works
         </button>
         <span>
           Public GitHub data ·{' '}

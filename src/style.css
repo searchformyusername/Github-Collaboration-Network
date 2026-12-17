@@ -434,6 +434,12 @@ h2 .lucide {
   position: relative;
   overflow: hidden;
 }
+@media (min-width: 980px) {
+  .map.large > .canvas,
+  .map.large > .peopleList {
+    height: clamp(490px, 53vh, 620px);
+  }
+}
 .canvas {
   background:
     radial-gradient(ellipse at 50% 50%, #6974ff0d, transparent 70%),
@@ -774,6 +780,12 @@ a.project:hover {
 .guide a,
 .notice button {
   color: var(--brand);
+}
+.coverage {
+  margin-top: 24px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 footer {
   padding: 27px 0 34px;
