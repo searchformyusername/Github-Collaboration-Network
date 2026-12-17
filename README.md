@@ -1,6 +1,6 @@
 # GitGram
 
-Explore a public GitHub network. See who follows whom, find mutual circles and discover projects people have starred together.
+[Explore a public GitHub network](https://gitgram-network.vercel.app/). See who follows whom, find mutual circles and discover projects people have starred together.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/focus.png">

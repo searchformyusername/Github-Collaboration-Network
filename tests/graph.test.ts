@@ -17,9 +17,11 @@ function fixture(): Sample {
   return { profile, people, outgoing, followers, following, stars: new Map() }
 }
 test('validates handles before building URLs', () => {
-  for (const s of ['', '@', '@@ok', 'ab--cd', '-x', './x', 'x/y', 'x?uid', 'a_', 'x y', 'x'.repeat(40)])
+  for (const s of ['', '@', '@@ok', '_ab', '-x', './x', 'x/y', 'x?uid', 'a%2fb', 'x y', 'x'.repeat(40)])
     assert.equal(parseLogin(s), null)
   assert.equal(parseLogin('LingDong-'), 'lingdong-')
+  assert.equal(parseLogin('Rob--W'), 'rob--w')
+  assert.equal(parseLogin('@up_the_irons'), 'up_the_irons')
   assert.equal(parseLogin(' @Root-A '), 'root-a')
   assert.equal(parseLogin('x'.repeat(39)), 'x'.repeat(39))
 })

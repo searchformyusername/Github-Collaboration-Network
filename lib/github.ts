@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { retryAt } from './vendor/fastproxy.js'
 import { batchStars } from './graphql.ts'
 import { analyze, parseLogin, selectPeople, MAX_CONNECTIONS } from './graph.ts'
@@ -15,6 +16,21 @@ export class Problem extends Error {
 const incomplete = () => new Problem(502, 'GitHub returned incomplete data. Try again shortly.')
 const rateLimit = (retryAt?: number) =>
   new Problem(429, 'GitHub’s request limit was reached. Try later or open the example network.', retryAt)
+const timedOut = () => new Problem(504, 'GitHub took too long. Please try again.')
+const unavailable = (until: number) => new Problem(503, 'GitHub is temporarily unavailable.', until)
+const optionalFailure = (error: unknown) =>
+  error instanceof Problem && [429, 502, 504].includes(error.status)
+const PAGE_SIZE = 100
+const MAX_PAGES = Math.ceil(MAX_CONNECTIONS / PAGE_SIZE)
+function transient(error: unknown, response?: Response) {
+  if (response && response.status !== 200)
+    return [500, 502, 503, 504].includes(response.status) && !response.headers.has('retry-after')
+  if (!(error instanceof TypeError)) return false
+  const code = (error.cause as { code?: string } | undefined)?.code
+  return ['ECONNRESET', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'].includes(
+    code ?? '',
+  )
+}
 type Row = Record<string, unknown>
 function record(value: unknown): Row {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw incomplete()
@@ -32,10 +48,12 @@ function person(value: Row): Person {
   const login = value.login
   if (typeof login !== 'string' || !parseLogin(login) || login !== login.trim() || login.startsWith('@'))
     throw incomplete()
-  return { login, id: count(value.id) }
+  const id = count(value.id)
+  if (!id) throw incomplete()
+  return { login, id }
 }
-function accounts(value: unknown): Person[] {
-  if (!Array.isArray(value)) throw incomplete()
+function accounts(value: unknown) {
+  if (!Array.isArray(value) || value.length > PAGE_SIZE) throw incomplete()
   const valid: Person[] = []
   for (const entry of value) {
     try {
@@ -48,7 +66,7 @@ function accounts(value: unknown): Person[] {
     }
   }
   if (value.length && !valid.length) throw incomplete()
-  return valid
+  return { items: valid, received: value.length }
 }
 function repos(items: unknown): Repository[] {
   const result: Repository[] = []
@@ -58,7 +76,7 @@ function repos(items: unknown): Repository[] {
       continue
     if (
       typeof name !== 'string' ||
-      !/^[-a-z0-9]+\/[\w.-]+$/i.test(name) ||
+      !/^[a-z0-9][a-z0-9_-]{0,38}\/[\w.-]+$/i.test(name) ||
       ['.', '..'].includes(name.split('/')[1])
     )
       continue
@@ -81,7 +99,7 @@ export async function collect(
   token?: string,
   request: typeof fetch = fetch,
   timeout = 240000,
-  cooldown: { anonymous?: number; authenticated?: number; graphql?: number } = {},
+  cooldown: { anonymous?: number; authenticated?: number; graphql?: number; unavailable?: number } = {},
 ) {
   if (!parseLogin(login) || login !== parseLogin(login))
     throw new Problem(400, 'Enter a valid GitHub username.')
@@ -91,9 +109,13 @@ export async function collect(
   let enriching = false
   let remainingQuota: number | undefined
   const reserve = 10
+  let retriesLeft = 4
+  let failures = 0
   let owner = ''
-  async function read(path: string) {
-    if (signal.aborted) throw new Problem(504, 'GitHub took too long. Please try again.')
+  async function read(path: string, retried = false): Promise<{ value: unknown; more?: boolean }> {
+    if (signal.aborted) throw timedOut()
+    if (cooldown.unavailable && cooldown.unavailable > Date.now())
+      throw unavailable(cooldown.unavailable)
     if (stopped || (enriching && (remainingQuota ?? Infinity) <= reserve)) throw rateLimit()
     // A profile can be hidden to the public but visible through its own token.
     // Never authenticate a request for the token owner's profile or lists.
@@ -107,11 +129,16 @@ export async function collect(
     }
     const until = cooldown[bucket]
     if (until && until > Date.now()) throw limit(until)
-    let response: Response
+    // Reserve the request before yielding to another worker. Late responses
+    // may lower the remaining budget but should never replenish it.
+    if (enriching && remainingQuota !== undefined && (sendToken || !token)) remainingQuota--
+    // A slow optional page should not consume the whole search deadline.
+    const attempt = AbortSignal.any([signal, AbortSignal.timeout(12000)])
+    let response: Response | undefined
     try {
       response = await request('https://api.github.com/' + path, {
         redirect: 'error',
-        signal,
+        signal: attempt,
         headers: {
           Accept: 'application/vnd.github+json',
           'User-Agent': 'GitGram-Network',
@@ -120,9 +147,15 @@ export async function collect(
       })
       const retry = retryAt(response)
       // Only a 403 without quota headers needs its body for classification.
-      if (!response.ok && (response.status !== 403 || retry !== null))
+      if (response.status !== 200 && (response.status !== 403 || retry !== null))
         await response.body?.cancel().catch(() => {})
       if (retry !== null) throw limit(retry)
+      if (response.status === 503 && response.headers.has('retry-after')) {
+        const reset = retryAt(new Response(null, { status: 429, headers: response.headers }))!
+        cooldown.unavailable = Math.max(cooldown.unavailable ?? 0, reset)
+        stopped = true
+        throw unavailable(cooldown.unavailable)
+      }
       if (response.status === 403) {
         const reason = await response.json().catch(() => null)
         if (typeof reason?.message === 'string' && /rate limit/i.test(reason.message))
@@ -132,18 +165,49 @@ export async function collect(
       if (response.status === 401) throw new Problem(503, 'GitGram’s GitHub credentials need attention.')
       if (response.status === 404)
         throw new Problem(404, 'No public GitHub user found with that username.')
-      if (!response.ok) throw incomplete()
+      if (response.status !== 200) throw incomplete()
       const remaining = response.headers.get('x-ratelimit-remaining')
-      if (remaining !== null && Number.isFinite(Number(remaining)) && (sendToken || !token))
+      if (remaining === '0') {
+        // This response is valid. Pause subsequent calls until the bucket resets.
+        const reset = retryAt(new Response(null, { status: 429, headers: response.headers }))!
+        cooldown[bucket] = Math.max(cooldown[bucket] ?? 0, reset)
+      }
+      if (remaining !== null && /^\d+$/.test(remaining) && (sendToken || !token))
         remainingQuota = Math.min(remainingQuota ?? Infinity, Number(remaining))
       const link = response.headers.get('link')
+      const value: unknown = await response.json()
+      failures = 0
       return {
-        value: (await response.json()) as unknown,
+        value,
         more: link === null ? undefined : link.includes('rel="next"'),
       }
     } catch (e) {
+      const retryable = transient(e, response)
+      // Twelve consecutive transport or server failures suggest an outage.
+      // Leave individual 403s and deleted accounts isolated to their own lists.
+      if (enriching && (retryable || attempt.aborted || (!response && e instanceof TypeError))) {
+        if (++failures >= 12) stopped = true
+      }
+      if (attempt.aborted) throw timedOut()
+      // Retry a transient GET once. Share a small budget across all workers so
+      // a widespread outage cannot double the traffic for a large network.
+      if (
+        !retried &&
+        !stopped &&
+        retriesLeft > 0 &&
+        (remainingQuota ?? Infinity) > reserve &&
+        (cooldown[bucket] ?? 0) <= Date.now() &&
+        retryable
+      ) {
+        retriesLeft--
+        try {
+          await delay(150 + Math.random() * 150, undefined, { signal })
+        } catch {
+          throw timedOut()
+        }
+        return read(path, true)
+      }
       if (e instanceof Problem) throw e
-      if (signal.aborted) throw new Problem(504, 'GitHub took too long. Please try again.')
       throw new Problem(502, 'Could not reach GitHub. Please try again.')
     }
   }
@@ -157,13 +221,15 @@ export async function collect(
     typeof p.name === 'string' && p.name.trim() ? p.name.trim() : person(p).login
   const rest = (user: string, part: string) => read('users/' + encodeURIComponent(user) + '/' + part)
   const user = record((await read('users/' + encodeURIComponent(login))).value)
+  const identity = person(user)
+  if (identity.login.toLowerCase() !== login || typeof user.type !== 'string') throw incomplete()
   if (user.type !== 'User')
     throw new Problem(
       422,
       'Enter a personal GitHub username. Organization accounts have no follow graph.',
     )
   const profile: Profile = {
-    ...person(user),
+    ...identity,
     name: fullName(user),
     followers: count(user.followers),
     following: count(user.following),
@@ -177,44 +243,65 @@ export async function collect(
     const found = new Map<string, Person>()
     for (let page = 1; ; page++) {
       try {
-        const { value, more } = await rest(login, kind + '?per_page=100&page=' + page)
-        const items = accounts(value)
+        const { value, more } = await rest(login, kind + '?per_page=' + PAGE_SIZE + '&page=' + page)
+        const { items, received } = accounts(value)
         const before = found.size
         for (const p of items) {
           const key = p.login.toLowerCase()
           if (key !== login) found.set(key, p)
         }
-        const next = more ?? (Array.isArray(value) && value.length === 100 && found.size < profile[kind])
+        if (found.size - before < received) directIncomplete = true
+        const next = more ?? (received === PAGE_SIZE && found.size < profile[kind])
         if (found.size >= MAX_CONNECTIONS) {
           if (next || found.size > MAX_CONNECTIONS || profile[kind] > MAX_CONNECTIONS) limited = true
           break
         }
-        if (!next || found.size === before) {
+        if (!next || found.size === before || page >= MAX_PAGES) {
           if (found.size < profile[kind] || next) directIncomplete = true
           break
         }
       } catch (error) {
-        if (page === 1) throw error
+        if (page === 1 || !optionalFailure(error)) throw error
         directIncomplete = true
         break
       }
     }
     return [...found.values()]
   }
-  const [followers, following] = await Promise.all([direct('followers'), direct('following')])
+  // A single unavailable side can still leave a useful, explicitly partial map.
+  // Never treat a denial, a missing profile, or two failures as an empty list.
+  const sides = await Promise.allSettled([direct('followers'), direct('following')])
+  const [followers, following] = sides.map((side) => (side.status === 'fulfilled' ? side.value : []))
+  for (const side of sides) {
+    if (side.status === 'fulfilled') continue
+    const error = side.reason
+    if (!optionalFailure(error)) throw error
+    directIncomplete = true
+  }
+  if (!followers.length && !following.length) {
+    const failed = sides.find((side) => side.status === 'rejected')
+    if (failed) throw failed.reason
+  }
   const candidates = selectPeople(profile.login, followers, following, MAX_CONNECTIONS + 1)
   if (candidates.length > MAX_CONNECTIONS) limited = true
   const people = candidates.slice(0, MAX_CONNECTIONS)
   enriching = true
   const truncated = new Set<string>()
   const interrupted = new Set<string>()
+  const damaged = new Set<string>()
   const nextPages = new Map<string, number>()
   async function followPage(name: string, page: number) {
-    const { value, more } = await rest(name, 'following?per_page=100&page=' + page)
-    const entries = accounts(value).map((p) => p.login)
-    outgoing.set(name, [...(outgoing.get(name) ?? []), ...entries])
-    if (more && page * 100 < MAX_CONNECTIONS) nextPages.set(name, page + 1)
-    else if (more) truncated.add(name)
+    const { value, more } = await rest(name, 'following?per_page=' + PAGE_SIZE + '&page=' + page)
+    const { items, received } = accounts(value)
+    const previous = outgoing.get(name) ?? []
+    const entries = new Set(previous)
+    for (const p of items) entries.add(p.login.toLowerCase())
+    // Keep confirmed edges, but missing or repeated rows make absence unreliable.
+    if (entries.size - previous.length < received || (more && !received)) damaged.add(name)
+    outgoing.set(name, [...entries])
+    const next = more ?? received === PAGE_SIZE
+    if (next && entries.size > previous.length && page < MAX_PAGES) nextPages.set(name, page + 1)
+    else if (next) truncated.add(name)
   }
   async function projects(name: string) {
     stars.set(name, repos((await rest(name, 'starred?per_page=50')).value))
@@ -296,12 +383,16 @@ export async function collect(
     people,
     outgoing: ordered(outgoing),
     stars: ordered(stars),
-    incompleteFollows: new Set([...truncated, ...interrupted]),
+    incompleteFollows: new Set([...truncated, ...interrupted, ...damaged]),
   }
   const report = analyze(input)
-  if (limitedUntil) report.coverage.retryAt = limitedUntil
   report.coverage.limited = limited
   report.coverage.directIncomplete = directIncomplete
-  report.coverage.partial ||= directIncomplete || interrupted.size > 0
+  report.coverage.partial ||= directIncomplete || interrupted.size > 0 || damaged.size > 0
+  if (remainingQuota === 0 && report.coverage.partial) {
+    const reset = token ? cooldown.authenticated : cooldown.anonymous
+    limitedUntil = Math.max(limitedUntil ?? 0, reset ?? 0)
+  }
+  if (limitedUntil) report.coverage.retryAt = limitedUntil
   return report
 }
