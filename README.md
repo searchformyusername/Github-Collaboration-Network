@@ -1,6 +1,6 @@
 # GitGram
 
-Explore a public GitHub network. See who follows whom, find mutual circles and discover projects people have starred together.
+[Explore a public GitHub network](https://gitgram-network.vercel.app/). See who follows whom, find mutual circles and discover projects people have starred together.
 
 ![Kush Choudhary’s GitGram dashboard with 242 connections, top accounts and shared projects](docs/network.png)
 
