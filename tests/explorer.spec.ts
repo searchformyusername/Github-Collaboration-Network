@@ -192,3 +192,20 @@ test('500 connections have portraits on desktop, compact dots reveal portraits o
   await page.locator('.peopleList button').last().click()
   await expect(page.getByRole('dialog')).toContainText('person499')
 })
+
+test('shared example links use the saved report and survive a throttled refresh', async ({ page }) => {
+  let requests = 0
+  await page.route('**/api/network?**', (r) => {
+    requests++
+    return r.fulfill({ status: 429, json: { error: 'Rate limit' } })
+  })
+  await page.goto('/?user=' + saved.profile.login.toUpperCase())
+  await expect(page.locator('.example')).toHaveText('Example')
+  await expect(page.locator('.vertex')).toHaveCount(saved.people.length + 1)
+  expect(requests).toBe(0)
+  await page.getByRole('button', { name: 'Analyze' }).click()
+  await expect(page.getByRole('button', { name: 'Analyze' })).toBeEnabled()
+  expect(requests).toBe(1)
+  await expect(page.locator('.example')).toHaveText('Example')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})

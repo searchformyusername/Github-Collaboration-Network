@@ -25,9 +25,11 @@ GitGram indexes accounts by the projects they star and by shared followers. It c
 
 ## API and privacy
 
-`GET /api/network?user=octocat` returns profile totals, selected accounts, directed links, analysis results, capture time and coverage. A link `[a,b]` means a follows b. An unavailable optional list produces a partial report. Invalid names return 400, missing users 404, unsupported accounts 422, rate limits 429, upstream failures 502, busy or misconfigured services 503 and upstream timeouts 504.
+`GET /api/network?user=octocat` returns profile totals, selected accounts, directed links, analysis results, capture time and coverage. A link `[a,b]` means a follows b. An unavailable optional list produces a partial report. Invalid names return 400, access restrictions 403, missing users 404, unsupported accounts 422, rate limits 429, upstream failures 502, busy or misconfigured services 503 and upstream timeouts 504.
 
 Identical requests share work. Each function instance runs up to four searches at once and caches up to 64 reports or 500,000 links. Reports last ten minutes, partial reports last 30 seconds and the CDN may serve stale data for one more minute. Dense graphs stream the same JSON in chunks to avoid the [Vercel response size limit](https://vercel.com/docs/functions/limitations).
+
+The server uses [fastProxy’s retry timing helper](../lib/vendor/README.md) to respect GitHub’s rate limits. Authenticated and anonymous requests have separate cooldowns within each function instance. During throttling, the server can return the last successful report for the requested account for up to an hour from collection. The response identifies stale data and includes `Retry-After`. GitGram connects directly to GitHub.
 
 Use a dedicated public read-only token for hosting. With a token, the collector identifies its owner and requests that account's profile and lists anonymously. It ignores private and internal repositories. The browser receives only the report and retrieves profile images from GitHub’s avatar service. A public endpoint shares its server's request allowance across visitors. Configure deployment-level rate limiting before opening it to heavy traffic. Canceling a search stops the browser from waiting. Work already running on a server may finish and populate its cache.
 
@@ -35,7 +37,11 @@ This version replaces the old FastAPI form endpoints. The [original Python proje
 
 ## Refresh the example
 
-Export a public read-only `GITHUB_TOKEN` in your shell, then run `npm run example` for `searchformyusername` or `npm run example -- USERNAME` for a different account. Review the public data before committing it. The script preserves the existing example if collection fails, returns no visible connections or produces a partial report.
+The homepage and direct links to the example username load `public/example.json`. Only the username is compiled into the client. A manual search requests live data and falls back to the example for that account when GitHub throttles the request or returns a partial report.
+
+The shipped snapshot includes a second pass beyond the usual 500-follow lookup. We checked incoming follower pages on the other side of each link, read additional outgoing pages where shorter and checked remaining public relationships individually. This added 373 follows to the first 700. One organization restricted access to its follower list, leaving 21 possible follows unresolved. All 242 direct connections are included. Accounts with unresolved follow lists are excluded from introductions. The screenshots and GIF show the earlier snapshot.
+
+To regenerate a standard live snapshot, export a public read-only `GITHUB_TOKEN` in your shell, then run `npm run example` for `searchformyusername` or `npm run example -- USERNAME` for a different account. The standard refresh omits the supplemental checks. Review the public data and coverage before replacing the saved report. The script preserves the existing example if collection fails, returns no visible connections or produces a partial report.
 
 Run `npm run screenshots` with Playwright Chromium installed to refresh the mobile and dark views. The automated desktop preview goes to `test-results/network.png`. The script leaves the two supplied images and the [hover recording](network-hover.gif) untouched. The GIF shows the expanded example map in Chromium. Playwright moved the pointer over four portraits, and FFmpeg and Gifsicle encoded the loop. Readers who prefer reduced motion can use the [full-size still](focus.png).
 
@@ -70,6 +76,8 @@ node "$baseline/bench.ts" 500
 
 ### Live lookups
 
-The public example used 697 REST requests in 90.4 seconds to collect 242 connections, 700 observed follows and 243 star lists. All direct connections were included. Of the 242 neighbors, 33 followed more than 500 accounts. Their follow lists were truncated.
+The initial public example used 697 REST requests in 90.4 seconds to collect 242 connections, 700 observed follows and 243 star lists. Of the 242 neighbors, 33 followed more than 500 accounts. The additional checks described above ran offline from the visitor’s perspective.
+
+With the production build on localhost, six fresh Chromium contexts reached 243 map nodes in a median of 62 ms from navigation. Three opened the homepage and three opened the example’s shared link. Each loaded the report once and issued zero live analysis requests. Avatar requests were blocked for this test, so the timing excludes portrait downloads.
 
 On a separate nine-connection network, three trials per strategy produced the same 20 links and analysis results. REST alone took 2.91 seconds at the median with 21 network requests. Batching stars via GraphQL took 3.72 seconds with 17 network requests. Both runs reused two previously verified public lists for the token owner. GitGram favors REST for speed and uses GraphQL to conserve REST quota on small searches. Timings depend on GitHub and the network.

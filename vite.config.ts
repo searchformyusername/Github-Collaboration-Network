@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig, loadEnv } from 'vite'
 import type { Connect } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -13,7 +14,10 @@ const handler: Connect.NextHandleFunction = async (req, res, next) => {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'GITHUB_TOKEN')
   process.env.GITHUB_TOKEN ||= env.GITHUB_TOKEN || ''
+  // Keep the preloaded report out of the JS bundle, including on shared links.
+  const example = JSON.parse(readFileSync('public/example.json', 'utf8'))
   return {
+    define: { __EXAMPLE_LOGIN__: JSON.stringify(example.profile.login.toLowerCase()) },
     plugins: [
       react(),
       {

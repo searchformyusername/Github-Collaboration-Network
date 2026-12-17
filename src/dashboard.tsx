@@ -126,6 +126,12 @@ export function Dashboard({
           Showing 500 unique connections from this larger network.
         </div>
       )}
+      {c.stale && (
+        <div role="status" className="loading">
+          <Info size={18} />
+          GitHub is rate limiting live searches. Showing the last successful result for @{p.login}.
+        </div>
+      )}
       {c.partial && (
         <div role="status" className="notice">
           <AlertCircle size={18} />
@@ -142,14 +148,21 @@ export function Dashboard({
         <Insights {...actions} guide={guide} />
       </div>
       <Explore {...actions} />
-      {c.incompleteFollows > 0 && (
+      {c.uncheckedPairs ? (
         <p className="coverage">
-          {c.incompleteFollows}{' '}
-          {c.incompleteFollows === 1
-            ? 'account has an incomplete follow list'
-            : 'accounts have incomplete follow lists'}
-          . GitGram checks up to 500 follows per connection and skips introductions for these accounts.
+          This saved map includes all {data.people.length} direct connections. GitHub restricted access
+          to one follower list, leaving {c.uncheckedPairs} possible follows unconfirmed.
         </p>
+      ) : (
+        c.incompleteFollows > 0 && (
+          <p className="coverage">
+            {c.incompleteFollows}{' '}
+            {c.incompleteFollows === 1
+              ? 'account has an incomplete follow list'
+              : 'accounts have incomplete follow lists'}
+            . GitGram checks up to 500 follows per connection and skips introductions for these accounts.
+          </p>
+        )
       )}
       <footer>
         <button className="inline" onClick={guide}>

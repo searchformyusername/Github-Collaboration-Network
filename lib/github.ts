@@ -1,17 +1,20 @@
+import { retryAt } from './vendor/fastproxy.js'
 import { batchStars } from './graphql.ts'
 import { analyze, parseLogin, selectPeople, MAX_CONNECTIONS } from './graph.ts'
 import type { Person, Profile, Repository, Sample } from './graph.ts'
 
 export class Problem extends Error {
   status: number
-  constructor(status: number, text: string) {
+  retryAt?: number
+  constructor(status: number, text: string, retryAt?: number) {
     super(text)
     this.status = status
+    this.retryAt = retryAt
   }
 }
 const incomplete = () => new Problem(502, 'GitHub returned incomplete data. Try again shortly.')
-const rateLimit = () =>
-  new Problem(429, 'GitHub’s request limit was reached. Try later or open the example network.')
+const rateLimit = (retryAt?: number) =>
+  new Problem(429, 'GitHub’s request limit was reached. Try later or open the example network.', retryAt)
 type Row = Record<string, unknown>
 function record(value: unknown): Row {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw incomplete()
@@ -78,11 +81,13 @@ export async function collect(
   token?: string,
   request: typeof fetch = fetch,
   timeout = 240000,
+  cooldown: { anonymous?: number; authenticated?: number } = {},
 ) {
   if (!parseLogin(login) || login !== parseLogin(login))
     throw new Problem(400, 'Enter a valid GitHub username.')
   const signal = AbortSignal.timeout(timeout)
   let stopped = false
+  let limitedUntil: number | undefined
   let enriching = false
   let remainingQuota: number | undefined
   const reserve = 10
@@ -93,6 +98,15 @@ export async function collect(
     // A profile can be hidden to the public but visible through its own token.
     // Never authenticate a request for the token owner's profile or lists.
     const sendToken = token && (!owner || path.split('/')[1]?.toLowerCase() !== owner)
+    const bucket = sendToken ? 'authenticated' : 'anonymous'
+    const limit = (until: number) => {
+      cooldown[bucket] = Math.max(cooldown[bucket] ?? 0, until)
+      limitedUntil = Math.max(limitedUntil ?? 0, cooldown[bucket])
+      if (sendToken || !token) stopped = true
+      return rateLimit(cooldown[bucket])
+    }
+    const until = cooldown[bucket]
+    if (until && until > Date.now()) throw limit(until)
     let response: Response
     try {
       response = await request('https://api.github.com/' + path, {
@@ -104,9 +118,13 @@ export async function collect(
           ...(sendToken ? { Authorization: 'Bearer ' + token } : {}),
         },
       })
-      if (response.status === 429 || response.status === 403) {
-        if (sendToken || !token) stopped = true
-        throw rateLimit()
+      const retry = retryAt(response)
+      if (retry !== null) throw limit(retry)
+      if (response.status === 403) {
+        const reason = await response.json().catch(() => null)
+        if (typeof reason?.message === 'string' && /rate limit/i.test(reason.message))
+          throw limit(Date.now() + 60000)
+        throw new Problem(403, 'GitHub restricted access to this resource.')
       }
       if (response.status === 401) throw new Problem(503, 'GitGram’s GitHub credentials need attention.')
       if (response.status === 404)
@@ -269,6 +287,7 @@ export async function collect(
     incompleteFollows: new Set([...truncated, ...interrupted]),
   }
   const report = analyze(input)
+  if (limitedUntil) report.coverage.retryAt = limitedUntil
   report.coverage.limited = limited
   report.coverage.directIncomplete = directIncomplete
   report.coverage.partial ||= directIncomplete || interrupted.size > 0

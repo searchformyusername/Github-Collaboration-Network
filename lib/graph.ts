@@ -34,6 +34,9 @@ export type Report = {
     directIncomplete: boolean
     incompleteFollows: number
     circlesLimited: boolean
+    retryAt?: number
+    stale?: boolean
+    uncheckedPairs?: number
   }
 }
 

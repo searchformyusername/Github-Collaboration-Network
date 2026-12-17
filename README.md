@@ -13,7 +13,7 @@ npm ci
 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173). Explore [@searchformyusername’s public network](https://github.com/searchformyusername) without a token, or enter a personal GitHub username for a live search.
+Open [localhost:5173](http://localhost:5173). The saved example shows all 242 public connections of [@searchformyusername](https://github.com/searchformyusername) and 1,073 observed follows. It loads without a token or a live GitHub API call. Enter a GitHub username to run a live search.
 
 ## Explore the map
 
@@ -33,7 +33,7 @@ Expand the map and hover over a portrait to highlight its connections. Select th
 
 ## Live searches
 
-GitGram maps up to **500 unique connections** with or without a token. Large searches can take a few minutes. GitGram flags missing data and keeps the connections it found.
+GitGram maps up to **500 unique connections** with or without a token. Large searches can take a few minutes. When GitHub limits requests, GitGram respects the retry time and can show a recent result for the same account.
 
 For more complete insights, add a public read-only GitHub token as `GITHUB_TOKEN` in `.env.local` and restart the server. Keep it server-side. GitHub [limits anonymous requests](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), so follows and stars can be incomplete.
 

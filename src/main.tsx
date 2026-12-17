@@ -32,7 +32,7 @@ function Guide() {
         On larger networks it takes turns picking mutuals, accounts followed and followers.
       </p>
       <p>
-        Insights use up to 500 follows per connection and 50 recent public stars per account. Large
+        Live searches use up to 500 follows per connection and 50 recent public stars per account. Large
         networks can take a few minutes. GitHub can hide data or limit requests, so a missing link does
         not prove two people are unconnected. Results are cached for up to 10 minutes.
       </p>
@@ -133,18 +133,26 @@ function App() {
     start(name || 'example network')
     const url = name ? '/?user=' + name : '/'
     try {
-      const res = await fetch(name ? '/api/network?user=' + name : '/example.json', {
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(260000)]),
-      })
-      const result = await res.json()
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(260000)])
+      // Landing and shared example links open instantly. Explicit searches still request fresh data.
+      let saved = !name || (!push && name === __EXAMPLE_LOGIN__)
+      let res = await fetch(saved ? '/example.json' : '/api/network?user=' + name, { signal })
+      let result = await res.json()
+      if (!saved && name === __EXAMPLE_LOGIN__ && (res.status === 429 || result.coverage?.partial)) {
+        res = await fetch('/example.json', { signal })
+        result = await res.json()
+        saved = true
+      }
       if (controller.signal.aborted) return
       if (!res.ok || !result.profile) {
-        fail(result.error || 'This network is currently unavailable.')
+        const wait = Number(res.headers.get('Retry-After'))
+        const message = result.error || 'This network is currently unavailable.'
+        fail(wait > 0 ? message + ' Retry in ' + Math.ceil(wait / 60) + ' min.' : message)
         return
       }
       if (push && location.pathname + location.search !== url) history.pushState({}, '', url)
       show(result)
-      example(!name)
+      example(saved)
       setInput(name)
       document.title = result.profile.name + ' · GitGram'
     } catch {

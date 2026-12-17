@@ -26,11 +26,14 @@ export function endpoint(load: (name: string) => Promise<Report>) {
   const cache = new Map<string, { until: number; data: Report }>()
   const pending = new Map<string, Promise<Report>>()
   return async (request: Request) => {
-    const json = (body: Report | { error: string }, status = 200, age = 0) => {
+    const json = (body: Report | { error: string }, status = 200, age = 0, retryAt?: number) => {
       const init = {
         status,
         headers: {
           'Content-Type': 'application/json',
+          ...(retryAt
+            ? { 'Retry-After': String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))) }
+            : {}),
           'Cache-Control': age
             ? 'public, max-age=0, s-maxage=' + age + ', stale-while-revalidate=60'
             : 'no-store',
@@ -48,6 +51,11 @@ export function endpoint(load: (name: string) => Promise<Report>) {
     const cached = cache.get(name)
     if (cached && cached.until > Date.now())
       return json(cached.data, 200, Math.ceil((cached.until - Date.now()) / 1000))
+    // Fall back only to a recent successful report for the same public profile.
+    const onLimit = (retryAt?: number) => {
+      if (!cached || cached.data.coverage.partial || Date.now() - cached.until > 50 * 60000) return
+      return { ...cached.data, coverage: { ...cached.data.coverage, stale: true, retryAt } }
+    }
     let result = pending.get(name)
     if (!result) {
       if (pending.size >= 4)
@@ -55,6 +63,7 @@ export function endpoint(load: (name: string) => Promise<Report>) {
       result = Promise.resolve()
         .then(() => load(name))
         .then((data) => {
+          if (data.coverage.retryAt) return onLimit(data.coverage.retryAt) ?? data
           const ttl = data.coverage.partial ? 30 : 600
           cache.delete(name)
           let links = data.links.length
@@ -72,12 +81,21 @@ export function endpoint(load: (name: string) => Promise<Report>) {
     }
     try {
       const data = await result
+      if (data.coverage.retryAt || data.coverage.stale) return json(data, 200, 0, data.coverage.retryAt)
       return json(data, 200, data.coverage.partial ? 30 : 600)
     } catch (e) {
+      if (e instanceof Problem && e.status === 429) {
+        const stale = onLimit(e.retryAt)
+        return stale ? json(stale, 200, 0, e.retryAt) : json({ error: e.message }, 429, 0, e.retryAt)
+      }
       return e instanceof Problem
         ? json({ error: e.message }, e.status)
         : json({ error: 'Could not load this network. Please try again.' }, 502)
     }
   }
 }
-export default { fetch: endpoint((name) => collect(name, process.env.GITHUB_TOKEN)) }
+// Reuse the REST cooldown across searches in this function instance.
+const cooldown = {}
+export default {
+  fetch: endpoint((name) => collect(name, process.env.GITHUB_TOKEN, fetch, undefined, cooldown)),
+}

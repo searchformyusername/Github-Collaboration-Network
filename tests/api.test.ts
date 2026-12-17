@@ -170,7 +170,7 @@ test('an upstream timeout returns a specific error', async () => {
 })
 for (const [upstream, code] of [
   [401, 503],
-  [403, 429],
+  [403, 403],
   [429, 429],
   [404, 404],
   [503, 502],
@@ -388,4 +388,62 @@ test('streams dense results without dropping links or changing the JSON contract
   const data = await response.json()
   assert.deepEqual(data.links, links)
   assert.deepEqual(data.profile, report.profile)
+})
+
+test('respects Retry-After across searches and does not expose upstream errors', async () => {
+  const cooldown = {}
+  let calls = 0
+  const handler = endpoint((name) =>
+    collect(
+      name,
+      undefined,
+      async () => {
+        calls++
+        return new Response('private', { status: 429, headers: { 'Retry-After': '120' } })
+      },
+      1000,
+      cooldown,
+    ),
+  )
+  for (const name of ['first', 'other']) {
+    const res = await handler(query(name))
+    assert.equal(res.status, 429)
+    assert(Number(res.headers.get('retry-after')) > 110)
+    assert(!(await res.text()).includes('private'))
+  }
+  assert.equal(calls, 1)
+})
+test('an organization access restriction affects only its missing list', async () => {
+  const r = await collect('main', undefined, async (url) => {
+    const { pathname } = new URL(String(url))
+    if (pathname === '/users/main') return Response.json({ ...user, followers: 15, following: 0 })
+    if (pathname === '/users/main/followers') return Response.json(list.slice(0, 15))
+    if (pathname === '/users/member0/following')
+      return Response.json({ message: 'Restricted by an IP allow list' }, { status: 403 })
+    return Response.json([])
+  })
+  assert.equal(r.coverage.outgoing, 14)
+  assert.equal(r.coverage.stars, 16)
+  assert.equal(r.coverage.partial, true)
+  assert.equal(r.coverage.retryAt, undefined)
+})
+test('returns a recent cached result only for the same account on throttling', async (t) => {
+  let calls = 0
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now + elapsed)
+  let elapsed = 0
+  const handler = endpoint(async () => {
+    if (++calls === 1) return report
+    throw new Problem(429, 'Rate limit', Date.now() + 90000)
+  })
+  await handler(query(report.profile.login))
+  elapsed = 601000
+  const fallback = await handler(query(report.profile.login))
+  assert.equal(fallback.status, 200)
+  assert.equal(fallback.headers.get('cache-control'), 'no-store')
+  assert.equal(fallback.headers.get('retry-after'), '90')
+  assert.equal((await fallback.json()).coverage.stale, true)
+  assert.equal((await handler(query('other'))).status, 429)
+  elapsed = 3601000
+  assert.equal((await handler(query(report.profile.login))).status, 429)
 })
