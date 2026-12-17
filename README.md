@@ -2,7 +2,10 @@
 
 Explore a public GitHub network. See who follows whom, find mutual circles and discover projects people have starred together.
 
-![Kush Choudhary’s GitGram dashboard with 242 connections, top accounts and shared projects](docs/network.png)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/focus.png">
+  <img src="docs/network-hover.gif" alt="A pointer moves between four portraits. Each hover highlights that person’s connections and fades the rest of the map.">
+</picture>
 
 ## Run locally
 
@@ -19,10 +22,7 @@ Open [localhost:5173](http://localhost:5173). The saved example shows all 242 pu
 
 Expand the map and hover over a portrait to highlight its connections. Select the portrait to see who follows whom.
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/focus.png">
-  <img src="docs/network-hover.gif" alt="A pointer moves between four portraits. Each hover highlights that person’s connections and fades the rest of the map.">
-</picture>
+![Kush Choudhary’s GitGram dashboard with 242 connections, top accounts and shared projects](docs/network.png)
 
 - Zoom in for portraits on small screens. Switch to **List** for keyboard navigation.
 - Use the colored keys to filter mutuals, following or followers.
