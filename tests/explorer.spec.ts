@@ -1,0 +1,150 @@
+import { test, expect } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import type { Report } from '../lib/graph.ts'
+const saved: Report = JSON.parse(
+  readFileSync(new URL('../public/example.json', import.meta.url), 'utf8'),
+)
+const first = saved.people[0].login
+
+test.beforeEach(async ({ page }) => {
+  await page.route('https://avatars.githubusercontent.com/**', (route) => route.abort())
+  await page.route('**/api/network?**', (route) =>
+    route.fulfill({ status: 500, json: { error: 'Test network unavailable.' } }),
+  )
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: saved.profile.name })).toBeVisible()
+})
+test('map, zoom, movement, filters, list and accessible drill-down', async ({ page }) => {
+  const vertices = page.locator('.vertex')
+  await expect(vertices).toHaveCount(saved.people.length + 1)
+  const graph = page.locator('.canvas svg > g').first()
+  const original = await graph.getAttribute('transform')
+  await page.getByLabel('Zoom in').click()
+  await expect(graph).not.toHaveAttribute('transform', original!)
+  await page.getByLabel('Reset map').click()
+  await expect(graph).toHaveAttribute('transform', original!)
+  const member = page.getByRole('button', { name: 'View @' + first, exact: true })
+  const pos = (await member.boundingBox())!
+  const x = pos.x + pos.width / 2,
+    y = pos.y + 15
+  const before = await member.getAttribute('transform')
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 34, y + 30, { steps: 6 })
+  await page.mouse.up()
+  await expect(member).not.toHaveAttribute('transform', before!)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await member.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog').getByText('@' + first, { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: /Mutuals/ }).click()
+  await expect(vertices).toHaveCount(saved.people.filter((p) => p.kind === 'mutual').length + 1)
+  await page.getByLabel('List view').click()
+  await expect(page.locator('.peopleList button')).toHaveCount(
+    saved.people.filter((p) => p.kind === 'mutual').length,
+  )
+  await page.getByRole('button', { name: /Mutuals/ }).click()
+  await expect(page.locator('.peopleList button')).toHaveCount(saved.people.length)
+  await page.getByLabel('Map view').click()
+  await page.getByLabel('Expand network').click()
+  await expect(page.getByRole('dialog').locator('.vertex')).toHaveCount(saved.people.length + 1)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+test('insight evidence and repository links', async ({ page }) => {
+  await page.getByRole('button', { name: 'Circles', exact: true }).click()
+  await page.locator('.group').first().click()
+  await expect(page.getByRole('dialog').locator('.members button')).toHaveCount(saved.circles[0].length)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Similar', exact: true }).click()
+  await page.locator('.group').first().click()
+  await expect(page.getByRole('dialog').locator('.projectLink').first()).toHaveAttribute(
+    'href',
+    'https://github.com/' + saved.matches[0].shared[0],
+  )
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.project').first()).toHaveAttribute(
+    'href',
+    'https://github.com/' + saved.projects[0].name,
+  )
+  await page.locator('.toggleMore').click()
+  await expect(page.locator('.project')).toHaveCount(saved.projects.length)
+  await page.getByRole('button', { name: 'Introductions' }).click()
+  await page.locator('.evidence').first().click()
+  await expect(page.getByRole('dialog').locator('.members button')).toHaveCount(
+    saved.introductions[0].shared.length,
+  )
+  await page.keyboard.press('Escape')
+  await page.locator('.intro button').first().click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+})
+test('new search, errors, history, share and dark mode', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const name = page.getByLabel('GitHub username')
+  await name.fill('bad input')
+  await name.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('letters, numbers and single hyphens')
+  await name.fill('missing')
+  await name.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('network unavailable')
+  await expect(page.getByRole('heading', { name: saved.profile.name })).toBeVisible()
+  await page.route('**/api/network?user=demo', (r) =>
+    r.fulfill({
+      json: { ...saved, captured: '2025-01-01', profile: { ...saved.profile, name: 'Demo' } },
+    }),
+  )
+  await name.fill(' @Demo ')
+  await name.press('Enter')
+  await expect(page).toHaveURL(/user=demo/)
+  await expect(page.getByRole('heading', { name: 'Demo' })).toBeVisible()
+  await page.getByLabel('Share this network').click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url())
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: saved.profile.name })).toBeVisible()
+  await page.getByLabel('Dark mode').click()
+  await page.reload()
+  await expect(page.getByLabel('Light mode')).toBeVisible()
+  await page.getByRole('button', { name: 'How it works' }).click()
+  await expect(page.getByRole('dialog')).toContainText('Circles')
+})
+test('cancel an in-flight request and handle an empty profile', async ({ page }) => {
+  await page.route('**/api/network?user=slow', async (r) => {
+    await new Promise((res) => setTimeout(res, 650))
+    await r.fulfill({ status: 503, json: { error: 'too late' } })
+  })
+  const input = page.getByLabel('GitHub username')
+  await input.fill('slow')
+  await input.press('Enter')
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.route('**/api/network?user=empty', async (r) =>
+    r.fulfill({
+      json: {
+        ...saved,
+        profile: { ...saved.profile, name: 'Empty' },
+        captured: '2026-01-01',
+        people: [],
+        links: [],
+        circles: [],
+        introductions: [],
+        matches: [],
+        projects: [],
+      },
+    }),
+  )
+  await input.fill('empty')
+  await input.press('Enter')
+  await expect(page.getByRole('status')).toContainText('no public connections')
+  await expect(page.locator('.vertex')).toHaveCount(1)
+  await expect(page.getByText('too late')).toHaveCount(0)
+})
+test('no horizontal overflow on narrow screens and tablet', async ({ page }) => {
+  for (const width of [320, 390, 720, 820, 1024, 1366]) {
+    await page.setViewportSize({ width, height: 800 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByLabel('List view').click()
+  await page.locator('.peopleList button').first().click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+})

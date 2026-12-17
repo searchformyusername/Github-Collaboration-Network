@@ -1,45 +1,56 @@
-<h1 align="center">GitGram</h1>
-<h3 align="center">Applied Social Network Analysis<h3>
+# GitGram
 
-#### Hosted App has a bug due to which results never shows up for a user with high number of following or follow ups, Fixing will take time because of other projects rush work. Till then, hit it locally! or maybe try your luck!
+Explore a public GitHub network. See who follows whom, find mutual circles and discover projects people have starred together.
 
+![GitGram network map, top connections and shared repositories](docs/network.png)
 
-## Documentation
-- You may read from [here](https://gitgram.herokuapp.com/documentation)
-- Also suggested to read code inside utils folder where file name does'nt start with util
-  - I may be writing docs too quickly and very briefly ignoring code
-  
-## Running web app locally
-- clone the repo locally
-- `pip install -r requirements.txt`
-- `uvicorn server:app --reload`
+## Run locally
 
+Use Node.js 24 with npm.
 
-## WebApp ScreenShots
-![image](https://user-images.githubusercontent.com/41824020/97091109-e9c60780-1656-11eb-892a-658770664f8a.png)
-![image](https://user-images.githubusercontent.com/41824020/97091074-a4093f00-1656-11eb-8314-2364296fc729.png)
-![image](https://user-images.githubusercontent.com/41824020/97091083-b4211e80-1656-11eb-9bc0-055d9779a4a3.png)
-![image](https://user-images.githubusercontent.com/41824020/97091282-73c2a000-1658-11eb-87dc-c3ef2792ce14.png)
-![image](https://user-images.githubusercontent.com/41824020/97091556-4971e200-165a-11eb-9791-a30828225bce.png)
-![image](https://user-images.githubusercontent.com/41824020/97091671-1a0fa500-165b-11eb-9465-e9aae2eea97d.png)
-![image](https://user-images.githubusercontent.com/41824020/97091737-b9cd3300-165b-11eb-9806-f0b8507fd4ff.png)
+```sh
+npm ci
+npm run dev
+```
 
-## Some Graphs SS
-![image](https://user-images.githubusercontent.com/41824020/97091015-3e1cb780-1656-11eb-850b-db7eb22709dd.png)
-![image](https://user-images.githubusercontent.com/41824020/97091020-4e349700-1656-11eb-99a4-18553482dcff.png)
-![image](https://user-images.githubusercontent.com/41824020/97091048-7f14cc00-1656-11eb-873a-e3ad514a3cbb.png)
-![image](https://user-images.githubusercontent.com/41824020/97091056-8cca5180-1656-11eb-81c2-63e946e59d09.png)
+Open [localhost:5173](http://localhost:5173). The saved example works without a GitHub token. Type a personal username, such as `octocat`, to run a live search.
 
-## PRs Welcomed for
-- [ ] Shift code to use GitHub API
-- [ ] Parallelize the code
-- [ ] Data cruching only once for complete analysis
-- [ ] Add/Fix link to repositories in suggessted repositories
+- Select a portrait to inspect connections. Drag to move it or switch to **List**.
+- Filter by relationship using the colored keys beneath the map.
+- Select a circle, a similarity score or the shared followers under an introduction to see the evidence.
+- **Share** copies the search URL. Live results can change over time.
 
-## Note:
-- Be patient because their is hell lot of scraping happening in behind
-  - GitHub api crashes when sending data of someone with above 5k followers, and some bots are their trying to does the same
-  - I can easily control that part with this approach, although later I will shift it to api usage and make it multi threaded
-  - Time Complexity / Scraping for each analysis: `((followers + following) of followers) * ((followers + following) of following)`
-- It's Suggested to run locally
-- Possible reason for heroku bug is request getting timeout, only effective way to handle this is to revamp the web app server code
+[Mobile view](docs/mobile.png) · [Dark mode and circles](docs/circles.png) · [How the analysis works](docs/method.md)
+
+## Live searches
+
+GitGram samples up to 10 neighbors without a token and 30 with one. For the larger sample, add a public read-only GitHub personal access token as `GITHUB_TOKEN` in `.env.local` and restart the server. Keep it server-side. Never use a `VITE_` prefix for secrets.
+
+GitHub [limits API requests](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). A new search can make up to 24 anonymous requests or 65 calls with a token configured. Results are cached. The interface flags missing lists and shows the snapshot date. Follows and stars alone cannot prove collaboration.
+
+## Deploy on Vercel
+
+Import the repository with the **Vite** preset and Node.js 24. Leave the root directory at the project root. The build produces `dist/` and Vercel serves [the Node function](api/network.ts) at `/api/network`. Add the optional token in the project's environment settings and redeploy. Static hosting alone only supports the saved example.
+
+For a local Docker preview, run
+
+```sh
+docker build -t gitgram .
+docker run --rm -p 127.0.0.1:4173:4173 gitgram
+```
+
+Open [localhost:4173](http://localhost:4173).
+
+## Verify
+
+```sh
+npm test
+npm run build
+npx playwright install chromium
+npm run test:browser
+npm run bench
+```
+
+The five analyses ran **4.1× faster** on the local 30-neighbor fixture. [Benchmark setup and limitations](docs/method.md#performance)
+
+Run `npm run screenshots` to capture the built UI. To replace the saved example, run `npm run example -- USERNAME` with the optional token exported in your shell. Review the public data before committing it.

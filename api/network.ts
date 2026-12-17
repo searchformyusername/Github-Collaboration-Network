@@ -1,0 +1,51 @@
+import { collect, Problem } from '../lib/github.ts'
+import { parseLogin } from '../lib/graph.ts'
+import type { Report } from '../lib/graph.ts'
+
+export function endpoint(load: (name: string) => Promise<Report>) {
+  const cache = new Map<string, { until: number; data: Report }>()
+  const pending = new Map<string, Promise<Report>>()
+  return async (request: Request) => {
+    const json = (body: unknown, status = 200, age = 0) =>
+      Response.json(body, {
+        status,
+        headers: {
+          'Cache-Control': age
+            ? 'public, max-age=0, s-maxage=' + age + ', stale-while-revalidate=60'
+            : 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          ...(status === 405 ? { Allow: 'GET' } : {}),
+        },
+      })
+    if (request.method !== 'GET') return json({ error: 'Use GET.' }, 405)
+    const name = parseLogin(new URL(request.url).searchParams.get('user') ?? '')
+    if (!name) return json({ error: 'Enter a valid GitHub username.' }, 400)
+    const cached = cache.get(name)
+    if (cached && cached.until > Date.now())
+      return json(cached.data, 200, Math.ceil((cached.until - Date.now()) / 1000))
+    let result = pending.get(name)
+    if (!result) {
+      if (pending.size >= 4)
+        return json({ error: 'GitGram is busy. Please retry in a few seconds.' }, 503)
+      result = Promise.resolve()
+        .then(() => load(name))
+        .then((data) => {
+          const ttl = data.coverage.partial ? 30 : 600
+          if (cache.size >= 64) cache.delete(cache.keys().next().value!)
+          cache.set(name, { data, until: Date.now() + ttl * 1000 })
+          return data
+        })
+        .finally(() => pending.delete(name))
+      pending.set(name, result)
+    }
+    try {
+      const data = await result
+      return json(data, 200, data.coverage.partial ? 30 : 600)
+    } catch (e) {
+      return e instanceof Problem
+        ? json({ error: e.message }, e.status)
+        : json({ error: 'Could not load this network. Please try again.' }, 502)
+    }
+  }
+}
+export default { fetch: endpoint((name) => collect(name, process.env.GITHUB_TOKEN)) }

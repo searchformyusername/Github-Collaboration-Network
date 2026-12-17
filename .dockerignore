@@ -1,0 +1,11 @@
+*
+!api/
+!lib/
+!scripts/bench.ts
+!public/
+!tests/
+!src/
+!index.html
+!*.ts
+!package*.json
+!tsconfig.json

@@ -1,0 +1,33 @@
+name: GitGram checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+      - run: npm run bench
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test and serve the built app without root privileges
+        run: |
+          docker build -t gitgram .
+          docker run --rm --network none gitgram npm test
+          id=$(docker run -d --read-only --tmpfs /tmp -p 127.0.0.1:4173:4173 gitgram)
+          trap 'docker rm -f "$id"' EXIT
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/example.json | cmp public/example.json -
+          test "$(curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:4173/api/network?user=bad.name')" = 400
