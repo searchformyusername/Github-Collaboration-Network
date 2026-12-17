@@ -52,6 +52,25 @@ test('map, zoom, movement, filters, list and accessible drill-down', async ({ pa
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
+test('expanded map distinguishes organizations and reveals errors from a new search', async ({
+  page,
+}) => {
+  const company = saved.people.find((p) => p.organization)
+  const person = saved.people.find((p) => !p.organization)!
+  await page.getByLabel('Expand network').click()
+  const details = page.getByRole('dialog', { name: 'Account details' })
+  if (company) {
+    await page.getByRole('button', { name: 'View @' + company.login, exact: true }).press('Enter')
+    await expect(details).toContainText('Organization')
+    await expect(details.getByText('Explore this account')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  }
+  await page.getByRole('button', { name: 'View @' + person.login, exact: true }).press('Enter')
+  await details.getByText('Explore this account').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('alert')).toContainText('Test network unavailable')
+  await expect(page.locator('body')).not.toHaveCSS('overflow', 'hidden')
+})
 test('insight evidence and repository links', async ({ page }) => {
   await page.getByRole('button', { name: 'Circles', exact: true }).click()
   await page.locator('.group').first().click()

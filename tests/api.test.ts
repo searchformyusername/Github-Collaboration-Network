@@ -10,6 +10,8 @@ const report: Report = JSON.parse(
 )
 const query = (name: string) =>
   new Request('https://example.com/api/network?user=' + encodeURIComponent(name))
+const visitor = (name: string, id: number) =>
+  new Request(query(name), { headers: { 'x-vercel-forwarded-for': '192.0.2.' + id } })
 const user = {
   login: 'Main',
   type: 'User',
@@ -57,10 +59,36 @@ test('never returns exceptions from upstream', async () => {
 test('bounds distinct in-flight searches while allowing a duplicate', async () => {
   const { promise, resolve } = Promise.withResolvers<Report>()
   const handler = endpoint(() => promise)
-  const waiting = ['a', 'b', 'c', 'd', 'd'].map((n) => handler(query(n)))
+  const waiting = ['a', 'b', 'c', 'd', 'd'].map((n, i) => handler(visitor(n, i + 1)))
   assert.equal((await handler(query('new'))).status, 503)
   resolve(report)
   for (const res of await Promise.all(waiting)) assert.equal(res.status, 200)
+})
+test('limits new work per client while keeping shared and cached searches available', async (t) => {
+  const { promise, resolve } = Promise.withResolvers<Report>()
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  let calls = 0
+  const handler = endpoint(() => {
+    calls++
+    return promise
+  })
+  const first = handler(visitor('a', 1))
+  const duplicate = handler(visitor('a', 1))
+  assert.equal((await handler(visitor('b', 1))).status, 429)
+  resolve(report)
+  for (const res of await Promise.all([first, duplicate])) assert.equal(res.status, 200)
+  now += 5000
+  for (const n of ['b', 'c', 'd']) assert.equal((await handler(visitor(n, 1))).status, 200)
+  const limited = await handler(visitor('e', 1))
+  assert.equal(limited.status, 429)
+  assert.equal(limited.headers.get('retry-after'), '55')
+  assert.equal((await handler(visitor('a', 1))).status, 200)
+  assert.equal(calls, 4)
+  assert.equal((await handler(visitor('e', 2))).status, 200)
+  now += 55000
+  assert.equal((await handler(visitor('f', 1))).status, 200)
+  assert.equal(calls, 6)
 })
 for (const token of [undefined, 'test-token']) {
   test(
@@ -176,10 +204,10 @@ for (const [upstream, code] of [
   [503, 502],
 ]) {
   test('maps GitHub response ' + upstream, async () => {
-    const result = await endpoint((name) =>
-      collect(name, undefined, async () => new Response('sensitive', { status: upstream })),
-    )(query('main'))
+    const error = new Response('sensitive', { status: upstream })
+    const result = await endpoint((name) => collect(name, undefined, async () => error))(query('main'))
     assert.equal(result.status, code)
+    assert(error.bodyUsed)
     assert(!JSON.stringify(await result.json()).includes('sensitive'))
   })
 }
@@ -298,6 +326,49 @@ test('30 is the authenticated GraphQL threshold, with per-account REST fallback'
   }
 })
 
+test('GraphQL honors primary resets and secondary throttling across searches', async () => {
+  for (const primary of [true, false]) {
+    const cooldown = {}
+    let batches = 0
+    const load = () =>
+      collect(
+        'main',
+        'token',
+        async (url) => {
+          const { pathname } = new URL(String(url))
+          if (pathname === '/user') return Response.json({ login: 'viewer', id: 900 })
+          if (pathname === '/users/main') return Response.json({ ...user, followers: 30, following: 0 })
+          if (pathname === '/users/main/followers') return Response.json(list.slice(0, 30))
+          if (pathname !== '/graphql') return Response.json([])
+          batches++
+          if (!primary)
+            return new Response('too many', { status: 429, headers: { 'Retry-After': '120' } })
+          return Response.json(
+            { errors: [{ type: 'RATE_LIMITED' }] },
+            {
+              headers: {
+                'X-RateLimit-Remaining': '0',
+                'X-RateLimit-Reset': String(Math.ceil(Date.now() / 1000) + 120),
+              },
+            },
+          )
+        },
+        5000,
+        cooldown,
+      )
+    const first = await load()
+    const started = batches
+    assert(started > 0 && started < 16)
+    if (primary) {
+      assert.equal(first.coverage.stars, 31)
+      assert.equal((await load()).coverage.stars, 31)
+    } else {
+      assert(first.coverage.retryAt! > Date.now() + 110000)
+      await assert.rejects(load(), { status: 429 })
+    }
+    assert.equal(batches, started)
+  }
+})
 test('an unavailable GraphQL batch falls back to REST, including follows to organizations', async () => {
   const org = { id: 4, login: 'organization', type: 'Organization' }
   let query = ''
@@ -315,6 +386,7 @@ test('an unavailable GraphQL batch falls back to REST, including follows to orga
     return Response.json([])
   })
   assert(query.includes('member0') && !query.includes('organization'))
+  assert(result.people.find((p) => p.login === org.login)?.organization)
   assert.equal(result.people[0].inbound, 2)
   assert.equal(result.coverage.stars, 3)
   assert(!result.coverage.partial)
@@ -434,15 +506,21 @@ test('returns a recent cached result only for the same account on throttling', a
   let elapsed = 0
   const handler = endpoint(async () => {
     if (++calls === 1) return report
+    if (calls === 2) return { ...report, coverage: { ...report.coverage, partial: true } }
     throw new Problem(429, 'Rate limit', Date.now() + 90000)
   })
   await handler(query(report.profile.login))
   elapsed = 601000
+  const partial = await handler(query(report.profile.login))
+  assert.equal((await partial.json()).coverage.partial, true)
+  elapsed += 31000
   const fallback = await handler(query(report.profile.login))
   assert.equal(fallback.status, 200)
   assert.equal(fallback.headers.get('cache-control'), 'no-store')
   assert.equal(fallback.headers.get('retry-after'), '90')
-  assert.equal((await fallback.json()).coverage.stale, true)
+  const restored = await fallback.json()
+  assert.equal(restored.coverage.stale, true)
+  assert.equal(restored.coverage.partial, false)
   assert.equal((await handler(query('other'))).status, 429)
   elapsed = 3601000
   assert.equal((await handler(query(report.profile.login))).status, 429)

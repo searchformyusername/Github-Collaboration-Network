@@ -34,14 +34,14 @@ function person(value: Row): Person {
     throw incomplete()
   return { login, id: count(value.id) }
 }
-function accounts(value: unknown, organizations?: Set<string>): Person[] {
+function accounts(value: unknown): Person[] {
   if (!Array.isArray(value)) throw incomplete()
   const valid: Person[] = []
   for (const entry of value) {
     try {
       const row = record(entry)
       const p = person(row)
-      if (row.type === 'Organization') organizations?.add(p.login.toLowerCase())
+      if (row.type === 'Organization') p.organization = true
       valid.push(p)
     } catch {
       /* Ignore unsupported or deleted accounts. */
@@ -81,7 +81,7 @@ export async function collect(
   token?: string,
   request: typeof fetch = fetch,
   timeout = 240000,
-  cooldown: { anonymous?: number; authenticated?: number } = {},
+  cooldown: { anonymous?: number; authenticated?: number; graphql?: number } = {},
 ) {
   if (!parseLogin(login) || login !== parseLogin(login))
     throw new Problem(400, 'Enter a valid GitHub username.')
@@ -119,6 +119,9 @@ export async function collect(
         },
       })
       const retry = retryAt(response)
+      // Only a 403 without quota headers needs its body for classification.
+      if (!response.ok && (response.status !== 403 || retry !== null))
+        await response.body?.cancel().catch(() => {})
       if (retry !== null) throw limit(retry)
       if (response.status === 403) {
         const reason = await response.json().catch(() => null)
@@ -168,7 +171,6 @@ export async function collect(
   }
   // Finish both direct lists before spending requests on optional details.
   // Use the Link header only as a continuation flag. Never follow upstream URLs.
-  const organizations = new Set<string>()
   let directIncomplete = false
   let limited = false
   async function direct(kind: 'followers' | 'following') {
@@ -176,7 +178,7 @@ export async function collect(
     for (let page = 1; ; page++) {
       try {
         const { value, more } = await rest(login, kind + '?per_page=100&page=' + page)
-        const items = accounts(value, organizations)
+        const items = accounts(value)
         const before = found.size
         for (const p of items) {
           const key = p.login.toLowerCase()
@@ -234,21 +236,31 @@ export async function collect(
   // Only batch stars, keeping all relationship data on the same API.
   const grouped: Person[] = []
   for (const p of [profile, ...people]) {
-    if (
-      token &&
-      useBatches &&
-      p.login.toLowerCase() !== owner &&
-      !organizations.has(p.login.toLowerCase())
-    )
-      grouped.push(p)
+    if (token && useBatches && p.login.toLowerCase() !== owner && !p.organization) grouped.push(p)
     else jobs.push(() => projects(p.login))
   }
   const batches: Job[] = []
   for (let i = 0; i < grouped.length; i += 2) {
     const group = grouped.slice(i, i + 2)
-    batches.push(() =>
-      batchStars(group, token!, request, signal, (login, items) => stars.set(login, repos(items))),
-    )
+    batches.push(async () => {
+      if ((cooldown.graphql ?? 0) > Date.now()) return
+      await batchStars(
+        group,
+        token!,
+        request,
+        signal,
+        (login, items) => stars.set(login, repos(items)),
+        (until, primary) => {
+          cooldown.graphql = Math.max(cooldown.graphql ?? 0, until)
+          // A secondary limit can apply across both APIs.
+          if (!primary) {
+            cooldown.authenticated = Math.max(cooldown.authenticated ?? 0, until)
+            limitedUntil = Math.max(limitedUntil ?? 0, until)
+            stopped = true
+          }
+        },
+      )
+    })
   }
   // Start the slower GraphQL batches early, leaving workers for REST follow lists.
   const merged: Job[] = batches.splice(0, 4)

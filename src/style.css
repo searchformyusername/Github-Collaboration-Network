@@ -1,3 +1,6 @@
+body:has(dialog[open]) {
+  overflow: hidden;
+}
 :root {
   font-family: 'Inter Variable', Inter, system-ui, sans-serif;
   --bg: #f5f7fb;

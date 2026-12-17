@@ -43,12 +43,7 @@ export function Modal({
   useEffect(() => {
     const el = ref.current!
     el.showModal()
-    const old = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = old
-      el.close()
-    }
+    return () => el.close()
   }, [])
   return (
     <dialog

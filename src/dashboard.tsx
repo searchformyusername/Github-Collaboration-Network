@@ -29,7 +29,8 @@ function PersonInfo({
       <p>
         {from.length} incoming and {to.length} outgoing follows in this network.
       </p>
-      {login !== data.profile.login && (
+      {who.organization && <p>Organization · Open its GitHub profile to explore its projects.</p>}
+      {login !== data.profile.login && !who.organization && (
         <button className="primary" onClick={() => explore(login)}>
           Explore this account <ArrowRight size={16} />
         </button>
@@ -66,6 +67,7 @@ export function Dashboard({
   guide: () => void
 }) {
   const [selected, inspect] = useState('')
+  const [expanded, expand] = useState(false)
   const [focus, highlight] = useState<string[]>([])
   const [copied, copy] = useState(false)
   const [manual, setManual] = useState('')
@@ -144,7 +146,14 @@ export function Dashboard({
         </div>
       )}
       <div className="grid">
-        <NetworkMap data={data} select={inspect} focus={focus} hover={(s) => highlight(s ? [s] : [])} />
+        <NetworkMap
+          data={data}
+          select={inspect}
+          focus={focus}
+          hover={(s) => highlight(s ? [s] : [])}
+          expanded={expanded}
+          expand={expand}
+        />
         <Insights {...actions} guide={guide} />
       </div>
       <Explore {...actions} />
@@ -193,6 +202,7 @@ export function Dashboard({
             inspect={inspect}
             explore={(s) => {
               inspect('')
+              expand(false)
               highlight([])
               explore(s)
             }}

@@ -366,11 +366,10 @@ function Canvas({ data, focus, select, hover, people }: { people: Contact[] } & 
   )
 }
 
-export function NetworkMap(props: GraphProps) {
-  const { data, select } = props
+export function NetworkMap(props: GraphProps & { expanded: boolean; expand: (open: boolean) => void }) {
+  const { data, select, expanded, expand } = props
   const [filter, setFilter] = useState<Kind | null>(null)
-  const [list, showList] = useState(false),
-    [expanded, expand] = useState(false)
+  const [list, showList] = useState(false)
   const people = useMemo(() => data.people.filter((p) => !filter || p.kind === filter), [data, filter])
   const linkCount = useMemo(() => {
     if (!filter) return data.links.length

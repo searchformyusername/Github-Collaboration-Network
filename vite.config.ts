@@ -7,7 +7,12 @@ import network from './api/network.ts'
 const handler: Connect.NextHandleFunction = async (req, res, next) => {
   const url = new URL(req.url ?? '/', 'http://localhost')
   if (url.pathname !== '/api/network') return next()
-  const response = await network.fetch(new Request(url, { method: req.method }))
+  const response = await network.fetch(
+    new Request(url, {
+      method: req.method,
+      headers: { 'x-vercel-forwarded-for': req.socket.remoteAddress || 'local' },
+    }),
+  )
   res.writeHead(response.status, Object.fromEntries(response.headers))
   res.end(await response.text())
 }

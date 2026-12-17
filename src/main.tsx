@@ -147,7 +147,8 @@ function App() {
       if (!res.ok || !result.profile) {
         const wait = Number(res.headers.get('Retry-After'))
         const message = result.error || 'This network is currently unavailable.'
-        fail(wait > 0 ? message + ' Retry in ' + Math.ceil(wait / 60) + ' min.' : message)
+        const delay = wait < 60 ? wait + ' s.' : Math.ceil(wait / 60) + ' min.'
+        fail(wait > 0 ? message + ' Retry in ' + delay : message)
         return
       }
       if (push && location.pathname + location.search !== url) history.pushState({}, '', url)

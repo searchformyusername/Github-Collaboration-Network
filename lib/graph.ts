@@ -1,5 +1,5 @@
 export const MAX_CONNECTIONS = 500
-export type Person = { login: string; id: number }
+export type Person = { login: string; id: number; organization?: boolean }
 export type Profile = Person & { name: string; followers: number; following: number; repos: number }
 export type Repository = { name: string; language: string | null }
 export type Sample = {
