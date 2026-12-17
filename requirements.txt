@@ -1,7 +1,0 @@
-networkx
-fastapi[all]
-uvicorn
-jinja2
-aiofiles
-python-multipart
-bs4
