@@ -2,7 +2,7 @@
 
 Explore a public GitHub network. See who follows whom, find mutual circles and discover projects people have starred together.
 
-![GitGram network map, top connections and shared repositories](docs/network.png)
+![GitGram showing Kush Choudhary’s network, top connections and shared repositories](docs/network.png)
 
 ## Run locally
 
@@ -13,7 +13,7 @@ npm ci
 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173). The saved example works without a GitHub token. Type a personal username, such as `octocat`, to run a live search.
+Open [localhost:5173](http://localhost:5173). The app opens with a saved sample of [@searchformyusername’s public network](https://github.com/searchformyusername). No token is needed to explore it. Enter a personal GitHub username to run a live search.
 
 - Select a portrait to inspect connections. Drag to move it or switch to **List**.
 - Filter by relationship using the colored keys beneath the map.
@@ -53,4 +53,4 @@ npm run bench
 
 The five analyses ran **4.1× faster** on the local 30-neighbor fixture. [Benchmark setup and limitations](docs/method.md#performance)
 
-Run `npm run screenshots` to capture the built UI. To replace the saved example, run `npm run example -- USERNAME` with the optional token exported in your shell. Review the public data before committing it.
+Run `npm run screenshots` to capture the built UI. Run `npm run example` to refresh the saved network for `searchformyusername` or `npm run example -- USERNAME` for a different account. Export the optional token in your shell first for a larger sample. Review the public data before committing it.

@@ -51,4 +51,4 @@ PYTHONHASHSEED=0 .venv/bin/python scripts/legacy_bench.py
 npm run bench
 ```
 
-In a separate live local test, an anonymous `octocat` request returned 10 neighbors in 4.51 seconds. Its cached repeat took 0.90 ms. A server-token run on `rithikjain` returned all 30 follow lists and 31 star lists in 11.3 seconds. These single observations depend on GitHub availability and cache state.
+In a separate live local test, an anonymous `octocat` request returned 10 neighbors in 4.51 seconds. Its cached repeat took 0.90 ms. A separate authenticated export of the public example for `searchformyusername` returned 30 follow lists and 31 star lists in 12.6 seconds. These single observations depend on GitHub availability and cache state.
