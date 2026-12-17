@@ -19,14 +19,17 @@ Open [localhost:5173](http://localhost:5173). Explore [@searchformyusername’s 
 
 Expand the map and hover over a portrait to highlight its connections. Select the portrait to see who follows whom.
 
-![Expanded map highlighting jugaldb’s connections in the network](docs/focus.png)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/focus.png">
+  <img src="docs/network-hover.gif" alt="A pointer moves between four portraits. Each hover highlights that person’s connections and fades the rest of the map.">
+</picture>
 
 - Zoom in for portraits on small screens. Switch to **List** for keyboard navigation.
 - Use the colored keys to filter mutuals, following or followers.
 - Select a circle, a similarity score or an introduction to see the evidence.
 - **Share** copies the search URL. Live results can change.
 
-[Mobile view](docs/mobile.png) · [Dark mode and circles](docs/circles.png) · [How the analysis works](docs/method.md)
+[Full-size close-up](docs/focus.png) · [Mobile view](docs/mobile.png) · [Dark mode and circles](docs/circles.png) · [How the analysis works](docs/method.md)
 
 ## Live searches
 

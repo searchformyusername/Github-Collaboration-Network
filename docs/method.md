@@ -37,7 +37,7 @@ This version replaces the old FastAPI form endpoints. The [original Python proje
 
 Export a public read-only `GITHUB_TOKEN` in your shell, then run `npm run example` for `searchformyusername` or `npm run example -- USERNAME` for a different account. Review the public data before committing it. The script preserves the existing example if collection fails, returns no visible connections or produces a partial report.
 
-Run `npm run screenshots` with Playwright Chromium installed to refresh the mobile and dark views. The automated desktop preview goes to `test-results/network.png`. The two manually supplied README images stay in `docs/network.png` and `docs/focus.png`.
+Run `npm run screenshots` with Playwright Chromium installed to refresh the mobile and dark views. The automated desktop preview goes to `test-results/network.png`. The script leaves the two supplied images and the [hover recording](network-hover.gif) untouched. The GIF shows the expanded example map in Chromium. Playwright moved the pointer over four portraits, and FFmpeg and Gifsicle encoded the loop. Readers who prefer reduced motion can use the [full-size still](focus.png).
 
 ## Performance
 
