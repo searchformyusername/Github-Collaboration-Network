@@ -29,5 +29,8 @@ jobs:
           docker run --rm --network none gitgram npm test
           id=$(docker run -d --read-only --tmpfs /tmp -p 127.0.0.1:4173:4173 gitgram)
           trap 'docker rm -f "$id"' EXIT
-          curl --fail --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/example.json | cmp public/example.json -
+          # Docker can accept a connection and reset it before Vite starts listening.
+          curl --fail --retry 8 --retry-all-errors --retry-delay 1 --max-time 5 \
+            --output "$RUNNER_TEMP/example.json" http://127.0.0.1:4173/example.json
+          cmp public/example.json "$RUNNER_TEMP/example.json"
           test "$(curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:4173/api/network?user=bad.name')" = 400
