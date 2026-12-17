@@ -228,3 +228,61 @@ test('shared example links use the saved report and survive a throttled refresh'
   await expect(page.locator('.example')).toHaveText('Example')
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
+
+test('a stalled service, failed connection and partial response preserve a usable dashboard', async ({
+  page,
+}) => {
+  const input = page.getByLabel('GitHub username')
+  let calls = 0
+  await page.route('**/api/network?user=fixture', async (route) => {
+    calls++
+    if (calls === 1)
+      return route.fulfill({
+        status: 503,
+        headers: { 'Retry-After': '45' },
+        json: { error: 'Temporarily unavailable.' },
+      })
+    if (calls === 2) return route.abort('connectionreset')
+    const person = saved.people[0]
+    return route.fulfill({
+      json: {
+        ...saved,
+        profile: {
+          ...saved.profile,
+          name: 'Recovery fixture',
+          login: 'fixture',
+          followers: 1,
+          following: 0,
+        },
+        people: [{ ...person, kind: 'follower', inbound: 0, outbound: 1 }],
+        links: [[person.login, 'fixture']],
+        coverage: {
+          followers: 1,
+          following: 0,
+          partial: true,
+          directIncomplete: true,
+          stars: 0,
+          outgoing: 0,
+        },
+        introductions: [],
+        projects: [],
+        circles: [],
+        matches: [],
+      },
+    })
+  })
+  await input.fill('fixture')
+  await input.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Retry in 45 s.')
+  await expect(page.locator('.vertex')).toHaveCount(saved.people.length + 1)
+  await input.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Could not load')
+  await expect(page.locator('.vertex')).toHaveCount(saved.people.length + 1)
+  await input.press('Enter')
+  await expect(page.getByRole('status')).toContainText('Some direct connections were unavailable')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.locator('.vertex')).toHaveCount(2)
+  await page.goBack()
+  await expect(page.locator('.vertex')).toHaveCount(saved.people.length + 1)
+  expect(calls).toBe(3)
+})

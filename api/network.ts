@@ -55,7 +55,7 @@ export function endpoint(load: (name: string) => Promise<Report>) {
     if (cached && cached.until > Date.now())
       return json(cached.data, 200, Math.ceil((cached.until - Date.now()) / 1000))
     // Fall back only to a recent successful report for the same public profile.
-    const lastGood = cached?.data.coverage.partial ? cached.fallback : cached
+    let lastGood = cached?.data.coverage.partial ? cached.fallback : cached
     const onLimit = (retryAt?: number) => {
       if (!lastGood || Date.now() - lastGood.until > 50 * 60000) return
       return { ...lastGood.data, coverage: { ...lastGood.data.coverage, stale: true, retryAt } }
@@ -83,6 +83,11 @@ export function endpoint(load: (name: string) => Promise<Report>) {
       result = Promise.resolve()
         .then(() => load(name))
         .then((data) => {
+          // A login can be reassigned. Never reuse its previous owner's graph.
+          if (lastGood && lastGood.data.profile.id !== data.profile.id) {
+            cache.delete(name)
+            lastGood = undefined
+          }
           if (data.coverage.retryAt) return onLimit(data.coverage.retryAt) ?? data
           const ttl = data.coverage.partial ? 30 : 600
           cache.delete(name)
@@ -120,12 +125,13 @@ export function endpoint(load: (name: string) => Promise<Report>) {
       if (data.coverage.retryAt || data.coverage.stale) return json(data, 200, 0, data.coverage.retryAt)
       return json(data, 200, data.coverage.partial ? 30 : 600)
     } catch (e) {
+      if (e instanceof Problem && [403, 404, 422].includes(e.status)) cache.delete(name)
       if (e instanceof Problem && e.status === 429) {
         const stale = onLimit(e.retryAt)
         return stale ? json(stale, 200, 0, e.retryAt) : json({ error: e.message }, 429, 0, e.retryAt)
       }
       return e instanceof Problem
-        ? json({ error: e.message }, e.status)
+        ? json({ error: e.message }, e.status, 0, e.retryAt)
         : json({ error: 'Could not load this network. Please try again.' }, 502)
     }
   }

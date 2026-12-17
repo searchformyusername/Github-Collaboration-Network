@@ -42,8 +42,9 @@ export type Report = {
 
 export function parseLogin(value: string) {
   const raw = value.trim().replace(/^@/, '')
-  // Existing accounts such as LingDong- predate the current signup restrictions.
-  return /^(?!-)(?!.*--)[a-zA-Z0-9-]{1,39}$/.test(raw) ? raw.toLowerCase() : null
+  // Some public accounts predate today's signup rules (Rob--W, up_the_irons).
+  // Keep the entire login a single, safe URL segment.
+  return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}$/.test(raw) ? raw.toLowerCase() : null
 }
 const key = (s: string) => s.toLowerCase()
 function order(a: string, b: string) {

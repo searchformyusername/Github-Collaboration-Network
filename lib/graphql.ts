@@ -43,7 +43,7 @@ export async function batchStars(
     await response.body?.cancel().catch(() => {})
     return
   }
-  if (!response.ok && response.status !== 403) {
+  if (response.status !== 200 && response.status !== 403) {
     await response.body?.cancel().catch(() => {})
     return
   }

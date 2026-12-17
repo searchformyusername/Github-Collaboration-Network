@@ -7,9 +7,15 @@ The [collector](../lib/github.ts) reads GitHub’s public [followers and followi
 1. Read pages of 100 accounts from each direct list. Remove self-links and merge duplicate logins without regard to case. Include up to **500 distinct connections**. When there are more, alternate among mutuals, following and followers from the first 500 accounts on each side.
 2. Look up each connection’s outgoing follows, up to 500 per account. Read everyone’s 50 most recent [public stars](https://docs.github.com/en/rest/activity/starring), including the center account’s. First pages take priority over extra follow pages.
 3. Keep all follow lookups on REST. In a live comparison, GraphQL’s user list omitted organizations. For authenticated searches with up to 30 connections, batch stars in pairs via [GraphQL](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) when REST quota is low or unknown. Retry missing star lists over REST. Larger searches use REST throughout.
-4. Allow up to six concurrent requests per search, or eight for small authenticated searches. Stop scheduling extra lookups when the reported REST budget reaches ten remaining requests or after four minutes. Requests in flight can use some of that reserve.
+4. Allow up to six concurrent requests per search, or eight for small authenticated searches. Count optional REST requests against the reported budget before starting them. Stop at ten remaining requests or after four minutes.
 
 **Coverage matters.** The map counts people once, so a mutual contributes two directed follows. GitHub can hide activity or limit requests. The interface distinguishes the 500-person cap, unavailable lists and truncated following lists. A missing edge cannot prove two accounts are unconnected. On large maps, hover or focus a portrait to reveal its links. The list and analyses cover all selected accounts. Distance on the map has no statistical meaning.
+
+## Recovery from GitHub failures
+
+Each REST attempt has a 12-second deadline. Selected connection errors and HTTP 500, 502, 503 or 504 responses get at most one retry after a short randomized delay. The search shares four retries across all workers. A 503 with `Retry-After` pauses requests on that server instance. Twelve consecutive transport or server failures stop optional lookups for the current search.
+
+If one direct list fails temporarily, GitGram can still show the other list as a partial map. An inaccessible or missing account invalidates the cached fallback. Each list is limited to five pages. Malformed or repeated follow entries cannot support an introduction. The [recovery tests](../tests/resilience.test.ts) exercise these cases without using GitHub quota.
 
 ## Reading a result
 
